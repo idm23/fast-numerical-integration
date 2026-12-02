@@ -801,7 +801,8 @@ cdef inline bint _before(double x, double y, double direction) noexcept nogil:
 
 cdef void fni_options_init(fni_options* opt) noexcept nogil:
     """Fill ``opt`` with the defaults of :func:`solve_ivp` (rtol 1e-3, atol 1e-6,
-    automatic first step, no step limit, endpoint event detection). Call it
+    automatic first step, no step limit, endpoint event detection, terminal events
+    reached on the interpolant). Call it
     before setting fields, so fields added in later versions get defaults."""
     opt.rtol = 1e-3
     opt.rtol_vec = NULL
@@ -811,6 +812,7 @@ cdef void fni_options_init(fni_options* opt) noexcept nogil:
     opt.max_step = INFINITY
     opt.event_detection = FNI_EVENTS_ENDPOINTS
     opt.n_interior = 4
+    opt.step_to_event = False
 
 
 cdef int fni_event_scan_init(fni_event_scan* sc, Py_ssize_t n_events,
@@ -1538,6 +1540,147 @@ cdef int _tangent_advance(const fni_solver* s, fni_tangent* tg, _tangent_work* w
     return FNI_OK
 
 
+cdef int _step_between(fni_solver* s, double ta, const double* ya, double tb,
+                       fni_tangent* tangent, _tangent_work* tw) noexcept nogil:
+    """Restart ``s`` at ``(ta, ya)`` and step to ``tb`` exactly (adaptively), advancing
+    the tangent, if any, over the steps. Leaves the solver at ``tb`` (bound ``tb``,
+    status FNI_FINISHED), or FNI_FAILED."""
+    cdef int rc
+    s.t_bound = ta if s.direction * (tb - ta) < 0 else tb
+    rc = fni_solver_restart(s, ta, ya, False)
+    if rc != FNI_OK:
+        return rc
+    s.t_bound = tb
+    if ta == tb:
+        s.status = FNI_FINISHED
+        return FNI_OK
+    while s.status == FNI_RUNNING:
+        rc = fni_solver_step(s)
+        if rc != FNI_OK:
+            return rc
+        if s.status == FNI_FAILED:
+            return FNI_OK
+        if tangent != NULL:
+            rc = fni_solver_ensure_dense(s)
+            if rc == FNI_OK:
+                rc = _tangent_advance(s, tangent, tw, s.t)
+            if rc != FNI_OK:
+                return rc
+    return FNI_OK
+
+
+cdef int _root_along_flow(const fni_solver* s, const fni_event* ev, double* d,
+                          bint* found, double* buf) noexcept nogil:
+    """``d`` with the guard zero at ``(s.t + d, s.y + d s.f)``, by secant steps from
+    ``d = 0`` (``found`` False if they stall)."""
+    cdef double g0, g1, d0 = 0.0, d1, d2
+    cdef Py_ssize_t i, k
+    found[0] = False
+    d[0] = 0.0
+    if ev.fn(s.t, s.y, s.n, ev.ctx, &g0) != 0:
+        return FNI_ERR_CALLBACK
+    if g0 == 0.0:
+        found[0] = True
+        return FNI_OK
+    d1 = 1e-6 * (fabs(s.t) + s.h_abs + 1e-300) * s.direction
+    for k in range(10):
+        for i in range(s.n):
+            buf[i] = s.y[i] + d1 * s.f[i]
+        if ev.fn(s.t + d1, buf, s.n, ev.ctx, &g1) != 0:
+            return FNI_ERR_CALLBACK
+        if g1 == 0.0:
+            break
+        if g1 == g0:
+            return FNI_OK
+        d2 = d1 - g1 * (d1 - d0) / (g1 - g0)
+        d0, g0, d1 = d1, g1, d2
+        if fabs(d1 - d0) <= 4 * EPS * (fabs(s.t) + fabs(d1)):
+            break
+    d[0] = d1
+    found[0] = True
+    return FNI_OK
+
+
+cdef int _reach_event(fni_solver* s, const fni_event* ev, double* t_event, double* y_event,
+                      double* buf, double* y0, fni_tangent* tangent,
+                      _tangent_work* tw) noexcept nogil:
+    """The state just past terminal event ``ev``, located at ``t_event`` inside the
+    last step, reached by stepping to it rather than on the step's interpolant.
+
+    Where the rates are continuous but not smooth at the guard's zero (a kink in a
+    table, a shadow's edge), the interpolant of a step across it carries the step's
+    error from past the kink, which no tolerance removes. So the step is taken
+    again from its start, to just before the guard's zero, so that every stage,
+    and the tangent, if any, sees only the rates before it: first to the
+    interpolant's root, then, while the steps end on the far side, to the zero
+    along the flow there (secant steps) less a thousand ulps of the time scale.
+    From the near side the state crosses along the flow to as far past the zero,
+    so that a restart takes the rates, and their Jacobian, from the side the flow
+    enters, and the crossing is not found again. If no near-side point is found
+    the state is the one stepped to.
+
+    Leaves ``s.status`` FNI_FAILED if a step fails; otherwise the solver stands at
+    the returned ``t_event``, running towards its original bound. ``buf`` and
+    ``y0`` are scratch of length n.
+    """
+    cdef double t_bound = s.t_bound
+    cdef double t0 = s.t_old, target = t_event[0], g0, gs, gpost, d, root, past
+    cdef bint found, near = False
+    cdef Py_ssize_t i, k
+    cdef int rc = FNI_OK
+    if not s.has_t_old:
+        memcpy(y_event, s.y, s.n * sizeof(double))
+        return FNI_OK
+    memcpy(y0, s.y_old, s.n * sizeof(double))
+    if ev.fn(t0, y0, s.n, ev.ctx, &g0) != 0:
+        return FNI_ERR_CALLBACK
+    for k in range(6):
+        rc = _step_between(s, t0, y0, target, NULL, NULL)
+        if rc != FNI_OK or s.status == FNI_FAILED:
+            break
+        if ev.fn(s.t, s.y, s.n, ev.ctx, &gs) != 0:
+            rc = FNI_ERR_CALLBACK
+            break
+        near = g0 != 0.0 and gs != 0.0 and (gs > 0) == (g0 > 0)
+        if near:
+            break
+        rc = _root_along_flow(s, ev, &d, &found, buf)
+        if rc != FNI_OK or not found:
+            break
+        target = s.t + d - _time_scale_ulps(s, s.t)
+        if s.direction * (target - t0) <= 0:
+            break
+    if rc == FNI_OK and s.status != FNI_FAILED and tangent != NULL:
+        rc = _step_between(s, t0, y0, s.t, tangent, tw)
+    if rc != FNI_OK or s.status == FNI_FAILED:
+        s.t_bound = t_bound
+        return rc
+    t_event[0] = s.t
+    memcpy(y_event, s.y, s.n * sizeof(double))
+    if near:
+        rc = _root_along_flow(s, ev, &d, &found, buf)
+        if rc != FNI_OK:
+            s.t_bound = t_bound
+            return rc
+        if found:
+            past = _time_scale_ulps(s, s.t)
+            root = s.t + d
+            for i in range(s.n):
+                buf[i] = s.y[i] + (root + past - s.t) * s.f[i]
+            if ev.fn(root + past, buf, s.n, ev.ctx, &gpost) != 0:
+                s.t_bound = t_bound
+                return FNI_ERR_CALLBACK
+            if gpost != 0.0 and (gpost > 0) != (g0 > 0):
+                t_event[0] = root + past
+                memcpy(y_event, buf, s.n * sizeof(double))
+    if tangent != NULL:
+        tw.t_tan = t_event[0]
+        tw.have_ja = False
+    s.t_bound = t_bound
+    s.status = FNI_RUNNING
+    return FNI_OK
+
+
 cdef int fni_integrate_hybrid(int method, fni_rhs_fn fun, void* ctx, Py_ssize_t n,
                               double t0, const double* y0, double t1, const fni_options* opt,
                               const fni_event* events, Py_ssize_t n_events,
@@ -1628,7 +1771,7 @@ cdef int fni_integrate_hybrid_tangent(int method, fni_rhs_fn fun, void* ctx, Py_
     size_s = _solver_mem_size(tab, n)
     size_h = _hybrid_mem_size(n_events)
     size_sc = _scan_mem_size(n_events, n)
-    size_w = 3 * n_events + (n if n > 0 else 1) + 1
+    size_w = 3 * n_events + 3 * (n if n > 0 else 1) + 1
     block = <double*> malloc((size_s + size_h + size_sc + size_w + size_t) * sizeof(double))
     if block == NULL:
         return FNI_ERR_ALLOC
@@ -1687,15 +1830,35 @@ cdef int fni_integrate_hybrid_tangent(int method, fni_rhs_fn fun, void* ctx, Py_
                 break
 
         if terminate:
-            fni_solver_dense_eval(&s, t_event, y_event)
-            if tangent != NULL:
-                # X to the event, on the step's dense output, before the reset moves y.
-                rc = fni_solver_ensure_dense(&s)
-                if rc == FNI_OK:
-                    rc = _tangent_advance(&s, tangent, &tw, t_event)
+            if opt.step_to_event:
+                rc = _reach_event(&s, &events[e_found], &t_event, y_event, y_event + n,
+                                  y_event + 2 * n, tangent, &tw)
                 if rc != FNI_OK:
                     break
-                memcpy(tw.y_before, y_event, n * sizeof(double))
+                if s.status == FNI_FAILED:
+                    stats.status = FNI_STATUS_FAILED
+                    stats.t_final = s.t
+                    memcpy(y_out, s.y, n * sizeof(double))
+                    break
+                if last >= 0 and last == stats.n_records - 1:
+                    # the record holds the interpolant's root: make it the event reached
+                    record_t[last] = t_event
+                    if record_y != NULL:
+                        memcpy(record_y + last * n, y_event, n * sizeof(double))
+                    if record_y_after != NULL:
+                        memcpy(record_y_after + last * n, y_event, n * sizeof(double))
+                if tangent != NULL:
+                    memcpy(tw.y_before, y_event, n * sizeof(double))
+            else:
+                fni_solver_dense_eval(&s, t_event, y_event)
+                if tangent != NULL:
+                    # X to the event, on the step's dense output, before the reset moves y.
+                    rc = fni_solver_ensure_dense(&s)
+                    if rc == FNI_OK:
+                        rc = _tangent_advance(&s, tangent, &tw, t_event)
+                    if rc != FNI_OK:
+                        break
+                    memcpy(tw.y_before, y_event, n * sizeof(double))
             rc = fni_hybrid_reset(&s, &h, hopt, events, n_events, counts, e_found,
                                   t_event, y_event, reset, reset_ctx, g, &hstatus)
             if rc != FNI_OK:
@@ -3335,7 +3498,8 @@ def integrate(fun, t_span, y0, method="RK45", *, rtol=1e-3, atol=1e-6, first_ste
 def integrate_hybrid(fun, t_span, y0, events, reset, method="RK45", *, rtol=1e-3, atol=1e-6,
                      first_step=None, max_step=np.inf, args=None, max_resets=10000,
                      min_dwell=0.0, reselect_step=False, max_records=1024,
-                     release_gil=None, event_detection="endpoints", n_interior=4):
+                     release_gil=None, event_detection="endpoints", n_interior=4,
+                     step_to_event=False):
     """Integrate a hybrid system to the end of ``t_span`` via ``fni_integrate_hybrid``.
 
     The endpoint counterpart of :func:`solve_hybrid` (guards, reset maps and
@@ -3343,6 +3507,13 @@ def integrate_hybrid(fun, t_span, y0, events, reset, method="RK45", *, rtol=1e-3
     :func:`solve_ivp`: same steps, same events and resets, no trajectory. It
     runs without the GIL when the system, every event and the reset map are
     native.
+
+    With ``step_to_event``, the state at a terminal event comes from integrating
+    again from the start of the step that crossed it to the event exactly, not
+    from the step's interpolant. That costs a few steps per event, and keeps the
+    integration's order where the rates are continuous but not smooth at the
+    guard's zero (an interpolant across such a kink is off by the step's error
+    from past it, whatever the tolerance).
 
     Returns
     -------
@@ -3354,7 +3525,7 @@ def integrate_hybrid(fun, t_span, y0, events, reset, method="RK45", *, rtol=1e-3
     return _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step, events, args,
                       max_records, release_gil, reset,
                       _hybrid_options(max_resets, min_dwell, reselect_step), event_detection,
-                      n_interior)
+                      n_interior, None, step_to_event)
 
 
 def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e-3,
@@ -3363,7 +3534,8 @@ def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e
                       tangent_reset=None,
                       first_step=None, max_step=np.inf, args=None, max_resets=10000,
                       min_dwell=0.0, reselect_step=False, max_records=1024,
-                      release_gil=None, event_detection="endpoints", n_interior=4):
+                      release_gil=None, event_detection="endpoints", n_interior=4,
+                      step_to_event=False):
     """Integrate ``y`` to the end of ``t_span`` with a decoupled tangent ``X``.
 
     ``y`` follows :func:`integrate_hybrid` (with ``events`` and ``reset``) or
@@ -3412,12 +3584,12 @@ def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e
                       max_records, release_gil, reset, hybrid, event_detection, n_interior,
                       {"jac": jac, "X0": X0, "sparsity": sparsity, "reset": tangent_reset,
                        "rtol": tangent_rtol, "atol": tangent_atol, "max_depth": max_depth,
-                       "order": tangent_order})
+                       "order": tangent_order}, step_to_event)
 
 
 cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step, events,
                        args, max_records, release_gil, reset, hybrid, event_detection,
-                       n_interior, tangent=None):
+                       n_interior, tangent=None, step_to_event=False):
     cdef fni_options opt
     cdef fni_hybrid_options hopt
     cdef fni_reset_fn reset_fn = NULL
@@ -3478,6 +3650,7 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
     opt.first_step = -1.0 if first_step is None else float(first_step)
     opt.max_step = max_step
     opt.event_detection, opt.n_interior = _event_detection(event_detection, n_interior)
+    opt.step_to_event = bool(step_to_event)
 
     event_list, max_events, _ = _prepare_events(events, args)
     ev_array = _EventArray(event_list, max_events, n)

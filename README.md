@@ -246,6 +246,32 @@ res.t_resets, res.y_before_resets, res.y_after_resets
   `fni_integrate_hybrid` runs a whole hybrid integration inside `with nogil`;
   `fni_integrate` is the same loop with no reset map.
 
+### Kinks: stepping to an event
+
+Where the rates are continuous but not smooth at a guard's zero (a density
+table's nodes, a shadow's edge, a spring that stiffens past a point), the
+guard and an identity reset restart the integration there, so that no step
+spans the kink. By default the state at the event comes from the interpolant
+of the step that crossed it, and that interpolant carries the step's error
+from past the kink: an error no tolerance removes, a few times the tolerance
+per kink or more.
+
+With `step_to_event=True` (`integrate_hybrid`, `integrate_tangent`; in C,
+`fni_options.step_to_event`), FNI takes that step again from its start to
+just before the guard's zero, so that every stage sees only the rates before
+it, then crosses along the flow to a thousand ulps of the time scale past the
+zero. The restart takes the rates (and a tangent's Jacobian) from the side
+the flow enters, and the crossing is not found again. It costs a few steps
+per event. On `x' = 1 + max(0, x - 1)` from 0 to 3 (DOP853):
+
+| rtol | error at the end, by default | with `step_to_event` |
+|---|---|---|
+| 1e-6 | 5e-6 | 6e-8 |
+| 1e-9 | 4e-9 | 2e-10 |
+| 1e-12 | 5e-13 | 1e-13 |
+
+`solve_hybrid` does not take the option.
+
 ### Detecting events inside a step
 
 SciPy detects an event by comparing its sign at the two ends of each step.

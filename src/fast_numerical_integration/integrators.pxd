@@ -161,6 +161,8 @@ cdef struct fni_options:
     double max_step          # > 0 (INFINITY for no limit)
     int event_detection      # FNI_EVENTS_*
     Py_ssize_t n_interior    # FNI_EVENTS_INTERIOR: interior test points per step (>= 1)
+    bint step_to_event       # fni_integrate_hybrid*: reach a terminal event by stepping to
+                             # it from the start of its step, not on the step's interpolant
 
 cdef struct fni_solver:
     const fni_tableau* tab
