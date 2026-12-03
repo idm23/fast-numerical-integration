@@ -261,8 +261,10 @@ With `step_to_event=True` (`integrate_hybrid`, `integrate_tangent`; in C,
 just before the guard's zero, so that every stage sees only the rates before
 it, then crosses along the flow to a thousand ulps of the time scale past the
 zero. The restart takes the rates (and a tangent's Jacobian) from the side
-the flow enters, and the crossing is not found again. It costs a few steps
-per event. On `x' = 1 + max(0, x - 1)` from 0 to 3 (DOP853):
+the flow enters, and the crossing is not found again. A guard computed
+through long sums rounds, so near its zero it is flat to its resolution: the
+crossing then goes as far past the zero as it takes for the guard's sign to
+change. It costs a few steps per event. On `x' = 1 + max(0, x - 1)` from 0 to 3 (DOP853):
 
 | rtol | error at the end, by default | with `step_to_event` |
 |---|---|---|

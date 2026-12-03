@@ -93,3 +93,31 @@ def test_tangent_across_a_kink():
     assert r.status == 0
     assert r.y[0] == pytest.approx(np.exp(2.0), rel=1e-9)
     assert r.X[0, 0] == pytest.approx(np.exp(2.0), rel=1e-7)
+
+
+def _quantized(guard, q):
+    """``guard`` rounded to multiples of ``q``: a guard with rounding noise, flat over
+    a small interval about its zero (as one computed through long sums)."""
+    def g(t, y):
+        return np.round(guard(t, y) / q) * q
+    g.terminal = True
+    return g
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("q", [2.0 ** -36, 2.0 ** -30])
+def test_a_guard_at_its_rounding_fires_once(method, q):
+    """Near its zero the secant along the flow meets equal guard values: that is
+    the guard's resolution, not a flow along which it does not move. The state
+    still crosses, so each crossing fires once."""
+    r = integrate_hybrid(_kinked, (0.0, 3.0), [0.0], [_quantized(_at_one, q)], _keep, method=method,
+                         rtol=1e-9, atol=1e-11, step_to_event=True)
+    assert r.status == 0 and r.n_resets == 1
+    assert r.y_after_resets[0][0] > 1.0
+    r = integrate_hybrid(_spring, (0.0, 30.0), [0.0, 1.0], [_quantized(_at_half, q)], _keep, method=method,
+                         rtol=1e-9, atol=1e-11, step_to_event=True, max_records=100)
+    assert r.status == 0
+    assert np.all(np.diff(r.t_resets) > 0.1)
+    clean = integrate_hybrid(_spring, (0.0, 30.0), [0.0, 1.0], [_at_half], _keep, method=method, rtol=1e-9,
+                             atol=1e-11, step_to_event=True, max_records=100)
+    assert r.n_resets == clean.n_resets

@@ -1572,7 +1572,8 @@ cdef int _step_between(fni_solver* s, double ta, const double* ya, double tb,
 cdef int _root_along_flow(const fni_solver* s, const fni_event* ev, double* d,
                           bint* found, double* buf) noexcept nogil:
     """``d`` with the guard zero at ``(s.t + d, s.y + d s.f)``, by secant steps from
-    ``d = 0`` (``found`` False if they stall)."""
+    ``d = 0`` (``found`` False if the flow does not move the guard). Equal values
+    once the secant has moved are the guard's resolution: its root to that."""
     cdef double g0, g1, d0 = 0.0, d1, d2
     cdef Py_ssize_t i, k
     found[0] = False
@@ -1591,7 +1592,9 @@ cdef int _root_along_flow(const fni_solver* s, const fni_event* ev, double* d,
         if g1 == 0.0:
             break
         if g1 == g0:
-            return FNI_OK
+            if k == 0:
+                return FNI_OK
+            break
         d2 = d1 - g1 * (d1 - d0) / (g1 - g0)
         d0, g0, d1 = d1, g1, d2
         if fabs(d1 - d0) <= 4 * EPS * (fabs(s.t) + fabs(d1)):
@@ -1613,9 +1616,11 @@ cdef int _reach_event(fni_solver* s, const fni_event* ev, double* t_event, doubl
     again from its start, to just before the guard's zero, so that every stage,
     and the tangent, if any, sees only the rates before it: first to the
     interpolant's root, then, while the steps end on the far side, to the zero
-    along the flow there (secant steps) less a thousand ulps of the time scale.
-    From the near side the state crosses along the flow to as far past the zero,
-    so that a restart takes the rates, and their Jacobian, from the side the flow
+    along the flow there (secant steps) less a thousand ulps of the time scale
+    (a step ending on the zero, as the guard rounds, counts as the near side).
+    From the near side the state crosses along the flow to as far past the zero
+    (further, eightfold at a time, while the guard's rounding hides its sign), so
+    that a restart takes the rates, and their Jacobian, from the side the flow
     enters, and the crossing is not found again. If no near-side point is found
     the state is the one stepped to.
 
@@ -1641,7 +1646,7 @@ cdef int _reach_event(fni_solver* s, const fni_event* ev, double* t_event, doubl
         if ev.fn(s.t, s.y, s.n, ev.ctx, &gs) != 0:
             rc = FNI_ERR_CALLBACK
             break
-        near = g0 != 0.0 and gs != 0.0 and (gs > 0) == (g0 > 0)
+        near = g0 != 0.0 and (gs == 0.0 or (gs > 0) == (g0 > 0))      # on the zero: cross from it
         if near:
             break
         rc = _root_along_flow(s, ev, &d, &found, buf)
@@ -1665,14 +1670,17 @@ cdef int _reach_event(fni_solver* s, const fni_event* ev, double* t_event, doubl
         if found:
             past = _time_scale_ulps(s, s.t)
             root = s.t + d
-            for i in range(s.n):
-                buf[i] = s.y[i] + (root + past - s.t) * s.f[i]
-            if ev.fn(root + past, buf, s.n, ev.ctx, &gpost) != 0:
-                s.t_bound = t_bound
-                return FNI_ERR_CALLBACK
-            if gpost != 0.0 and (gpost > 0) != (g0 > 0):
-                t_event[0] = root + past
-                memcpy(y_event, buf, s.n * sizeof(double))
+            for k in range(6):
+                for i in range(s.n):
+                    buf[i] = s.y[i] + (root + past - s.t) * s.f[i]
+                if ev.fn(root + past, buf, s.n, ev.ctx, &gpost) != 0:
+                    s.t_bound = t_bound
+                    return FNI_ERR_CALLBACK
+                if gpost != 0.0 and (gpost > 0) != (g0 > 0):
+                    t_event[0] = root + past
+                    memcpy(y_event, buf, s.n * sizeof(double))
+                    break
+                past *= 8
     if tangent != NULL:
         tw.t_tan = t_event[0]
         tw.have_ja = False
