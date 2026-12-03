@@ -520,7 +520,8 @@ require before merging.
       tangent's own error control, sparsity and tangent resets. One allocation
       per C-level integration (0.5.0).
 - [x] **Milestone 3h** — Kinks: `step_to_event` reaches a terminal event by
-      stepping to it, not on the crossing step's interpolant (0.6.0).
+      stepping to it, not on the crossing step's interpolant (0.6.0); guards at
+      their rounding cross once (0.6.1).
 - Code generation is out of scope: a downstream package that generates its
   right-hand sides (for example with SymPy) builds them on this C API.
 
