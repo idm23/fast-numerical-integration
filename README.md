@@ -426,6 +426,11 @@ Saved plot ->  outputs/figure_eight.png
 The tiny energy drift over one period confirms the dynamics and initial
 conditions are correct.
 
+CI also runs `uv run ruff check .` and `uv run pyright`. Every function is
+annotated (never with `Any`), the compiled modules have `.pyi` stubs next to
+their `.pyx` sources (keep the two in step), messages go through `logging`
+rather than `print`, and neither tool's suppression comments are used.
+
 The Cython extensions build when the package installs. `uv` tracks the `.pyx` and
 `.pxd` files as cache keys, so `uv sync` or `uv run` rebuilds them after an
 edit. Building needs a C compiler.
@@ -522,6 +527,14 @@ require before merging.
 - [x] **Milestone 3h** — Kinks: `step_to_event` reaches a terminal event by
       stepping to it, not on the crossing step's interpolant (0.6.0); guards at
       their rounding cross once (0.6.1).
+- [x] **Typed** — `py.typed` and `.pyi` stubs for the compiled modules, so type
+      checkers see the whole API; `solve_ivp`'s result type says which fields
+      the arguments guarantee (`t_events` with `events`, `sol` with
+      `dense_output=True`). `fast_numerical_integration.events.Event` carries a
+      Python event's `terminal` and `direction` as typed fields. Renamed to
+      PEP 8 names: `NBodyGravity(g=...)` and `.g`, `integrate_tangent(x0=...)`,
+      `LinearSystem(a, b)`, `LinearJacobian(a)`, `Brusselator(a, b)`;
+      `param_names` are unchanged (0.7.0).
 - Code generation is out of scope: a downstream package that generates its
   right-hand sides (for example with SymPy) builds them on this C API.
 

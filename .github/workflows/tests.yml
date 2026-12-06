@@ -45,17 +45,41 @@ jobs:
       - name: Run full test suite, including slow tests
         run: uv run pytest --runslow -ra
 
+  lint:
+    name: ruff and pyright
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      # Pyright reads the compiled modules' .pyi stubs; the extensions are
+      # built only because the project installs itself.
+      - name: Install project
+        run: uv sync --locked
+
+      - name: Ruff
+        run: uv run ruff check .
+
+      - name: Pyright
+        run: uv run pyright
+
   # Single, stable status check to require in branch protection,
   # independent of the Python versions in the matrix above.
   all-tests:
     name: all-tests
     if: always()
-    needs: test
+    needs: [test, lint]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every matrix job to pass
+      - name: Require the test matrix and the lint job to pass
         run: |
-          if [ "${{ needs.test.result }}" != "success" ]; then
-            echo "Test matrix result: ${{ needs.test.result }}"
+          if [ "${{ needs.test.result }}" != "success" ] || [ "${{ needs.lint.result }}" != "success" ]; then
+            echo "Test matrix: ${{ needs.test.result }}; lint: ${{ needs.lint.result }}"
             exit 1
           fi
