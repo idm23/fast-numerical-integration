@@ -18,79 +18,122 @@ default x86-64 build flags).
 """
 
 import contextlib
+from collections.abc import Callable, Iterator, Sequence
+from typing import Protocol, TypedDict, Unpack
+from unittest.mock import patch
 
 import numpy as np
+import numpy.typing as npt
 import scipy.integrate._ivp.common as scipy_common
 import scipy.integrate._ivp.rk as scipy_rk
+from scipy.integrate import solve_ivp as scipy_solve_ivp
+
+from fast_numerical_integration.types import FloatArray, Rhs
 
 
-def _rk_step_our_order(fun, t, y, f, h, A, B, C, K):
-    K[0] = f
-    n_stages = len(B)
+def _rk_step_our_order(fun: Rhs, t: float, y: FloatArray, f: FloatArray, h: float, a: FloatArray,
+                       b: FloatArray, c: FloatArray, k: FloatArray) -> tuple[FloatArray, FloatArray]:
+    k[0] = f
+    n_stages = len(b)
     for s in range(1, n_stages):
         acc = np.zeros_like(y)
         for j in range(s):
-            if A[s, j] != 0.0:
-                acc = acc + A[s, j] * K[j]
-        K[s] = fun(t + C[s] * h, y + h * acc)
+            if a[s, j] != 0.0:
+                acc = acc + a[s, j] * k[j]
+        k[s] = fun(t + c[s] * h, y + h * acc)
     acc = np.zeros_like(y)
     for j in range(n_stages):
-        if B[j] != 0.0:
-            acc = acc + B[j] * K[j]
+        if b[j] != 0.0:
+            acc = acc + b[j] * k[j]
     y_new = y + h * acc
     f_new = fun(t + h, y_new)
-    K[-1] = f_new
+    k[-1] = f_new
     return y_new, f_new
 
 
-def _sequential_sum_of_squares(x):
+def _sequential_sum_of_squares(x: FloatArray) -> float:
     acc = 0.0
     for v in np.ravel(x):
-        acc += v * v
+        acc += float(v * v)
     return acc
 
 
-def _rk_error_norm_our_order(self, K, h, scale):
-    e = np.zeros(K.shape[1])
-    for j in range(K.shape[0]):
-        e = e + K[j] * self.E[j]
-    return np.sqrt(_sequential_sum_of_squares(h * e / scale) / scale.size)
+def _rk_error_norm_our_order(self: scipy_rk.RungeKutta, k: FloatArray, h: float, scale: FloatArray) -> float:
+    e = np.zeros(k.shape[1])
+    for j in range(k.shape[0]):
+        e = e + k[j] * self.E[j]
+    return float(np.sqrt(_sequential_sum_of_squares(h * e / scale) / scale.size))
 
 
-def _dop853_error_norm_our_order(self, K, h, scale):
-    e5 = np.zeros(K.shape[1])
-    e3 = np.zeros(K.shape[1])
-    for j in range(K.shape[0]):
-        e5 = e5 + K[j] * self.E5[j]
-        e3 = e3 + K[j] * self.E3[j]
+def _dop853_error_norm_our_order(self: scipy_rk.DOP853, k: FloatArray, h: float, scale: FloatArray) -> float:
+    e5 = np.zeros(k.shape[1])
+    e3 = np.zeros(k.shape[1])
+    for j in range(k.shape[0]):
+        e5 = e5 + k[j] * self.E5[j]
+        e3 = e3 + k[j] * self.E3[j]
     inv = 1.0 / scale
     a = _sequential_sum_of_squares(e5 * inv)
     b = _sequential_sum_of_squares(e3 * inv)
     if a == 0 and b == 0:
         return 0.0
-    return abs(h) * a / np.sqrt((a + 0.01 * b) * len(scale))
+    return float(abs(h) * a / np.sqrt((a + 0.01 * b) * len(scale)))
 
 
-def _rms_norm_our_order(x):
-    return np.sqrt(_sequential_sum_of_squares(x) / x.size)
+def _rms_norm_our_order(x: FloatArray) -> float:
+    return float(np.sqrt(_sequential_sum_of_squares(x) / x.size))
 
 
 @contextlib.contextmanager
-def scipy_with_our_summation_order():
-    saved = (scipy_rk.rk_step, scipy_rk.RungeKutta._estimate_error_norm,
-             scipy_rk.DOP853._estimate_error_norm, scipy_common.norm)
-    scipy_rk.rk_step = _rk_step_our_order
-    scipy_rk.RungeKutta._estimate_error_norm = _rk_error_norm_our_order
-    scipy_rk.DOP853._estimate_error_norm = _dop853_error_norm_our_order
-    scipy_common.norm = _rms_norm_our_order
-    try:
+def scipy_with_our_summation_order() -> Iterator[None]:
+    with (patch.object(scipy_rk, "rk_step", _rk_step_our_order),
+          patch.object(scipy_rk.RungeKutta, "_estimate_error_norm", _rk_error_norm_our_order),
+          patch.object(scipy_rk.DOP853, "_estimate_error_norm", _dop853_error_norm_our_order),
+          patch.object(scipy_common, "norm", _rms_norm_our_order)):
         yield
-    finally:
-        (scipy_rk.rk_step, scipy_rk.RungeKutta._estimate_error_norm,
-         scipy_rk.DOP853._estimate_error_norm, scipy_common.norm) = saved
 
 
-def matched_solve_ivp(*args, **kwargs):
+class ScipyDenseOutput(Protocol):
+    """The parts of SciPy's ``OdeSolution`` the parity tests compare."""
+
+    n_segments: int
+    ts: FloatArray
+    t_min: float
+    t_max: float
+
+    def __call__(self, t: npt.ArrayLike) -> FloatArray: ...
+
+
+class ScipyResult(Protocol):
+    """The fields of SciPy's ``OdeResult`` the parity tests compare."""
+
+    status: int
+    message: str
+    success: bool
+    nfev: int
+    t: FloatArray
+    y: FloatArray
+    t_events: list[FloatArray] | None
+    y_events: list[FloatArray] | None
+    sol: ScipyDenseOutput | None
+
+
+class ScipyOptions(TypedDict, total=False):
+    """Keyword options of :func:`scipy.integrate.solve_ivp` the parity tests pass."""
+
+    method: str
+    t_eval: npt.ArrayLike | None
+    dense_output: bool
+    events: Callable[..., float] | Sequence[Callable[..., float]] | None
+    vectorized: bool
+    args: Sequence[object] | None
+    first_step: float | None
+    max_step: float
+    rtol: npt.ArrayLike
+    atol: npt.ArrayLike
+
+
+def matched_solve_ivp(fun: Callable[..., npt.ArrayLike], t_span: Sequence[float], y0: npt.ArrayLike,
+                      **options: Unpack[ScipyOptions]) -> ScipyResult:
     """:func:`scipy.integrate.solve_ivp` run under :func:`scipy_with_our_summation_order`.
 
     Use this, not stock SciPy, wherever a test requires *exact* agreement
@@ -103,7 +146,5 @@ def matched_solve_ivp(*args, **kwargs):
 
     Dense output is not patched: event roots can still differ by an ulp.
     """
-    from scipy.integrate import solve_ivp as scipy_solve_ivp
-
     with scipy_with_our_summation_order():
-        return scipy_solve_ivp(*args, **kwargs)
+        return scipy_solve_ivp(fun, t_span, y0, **options)
