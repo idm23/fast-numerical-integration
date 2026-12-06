@@ -8,26 +8,31 @@ of the tolerance. Measured worst cases over all 25 problems: about 130x
 bounds below leave headroom over those.
 """
 
+import itertools
+
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, SolveResult, solve_ivp
 from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems.catalog import Problem
 
 TOLERANCES = (1e-3, 1e-6, 1e-9)
 METHODS = ("RK23", "RK45", "DOP853")
 GLOBAL_ERROR_FACTOR = {"RK23": 1e3, "RK45": 1e4, "DOP853": 1e3}
 
 DETEST = [pytest.param(p, id=p.name) for p in catalog.detest()]
+DETEST_EXACT = [pytest.param(p, id=p.name) for p in catalog.detest() if p.exact is not None]
 
 
-def _solve(p, method, rtol, **kw):
-    return solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3, **kw)
+def _solve(p: Problem, method: MethodName, rtol: float, dense_output: bool = False) -> SolveResult:
+    return solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3,
+                     dense_output=dense_output)
 
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", DETEST)
-def test_global_error_bounded_by_tolerance(problem, method):
+def test_global_error_bounded_by_tolerance(problem: Problem, method: MethodName) -> None:
     for rtol in TOLERANCES:
         sol = _solve(problem, method, rtol)
         assert sol.success
@@ -37,20 +42,20 @@ def test_global_error_bounded_by_tolerance(problem, method):
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", DETEST)
-def test_tighter_tolerance_is_more_accurate_and_costs_more(problem, method):
+def test_tighter_tolerance_is_more_accurate_and_costs_more(problem: Problem, method: MethodName) -> None:
     errs, nfevs = [], []
     for rtol in TOLERANCES:
         sol = _solve(problem, method, rtol)
         errs.append(catalog.end_error(problem, sol.y[:, -1]))
         nfevs.append(sol.nfev)
     # Each 1000x tightening must buy at least ~10x accuracy (until round-off).
-    for coarse, fine in zip(errs, errs[1:]):
+    for coarse, fine in itertools.pairwise(errs):
         assert fine < max(coarse / 10.0, 1e-12)
     assert nfevs[0] <= nfevs[1] <= nfevs[2]
 
 
 @pytest.mark.parametrize("problem", DETEST)
-def test_published_reference_matches_tight_solution(problem):
+def test_published_reference_matches_tight_solution(problem: Problem) -> None:
     """Checks the DETEST data itself (``y_end_ref`` transcribed from TEST_ODE)."""
     if problem.y_end_ref is None:
         pytest.skip("no published end value")
@@ -64,8 +69,8 @@ def test_published_reference_matches_tight_solution(problem):
 
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("problem", [p for p in DETEST if p.values[0].exact is not None])
-def test_whole_trajectory_against_exact_solution(problem, method):
+@pytest.mark.parametrize("problem", DETEST_EXACT)
+def test_whole_trajectory_against_exact_solution(problem: Problem, method: MethodName) -> None:
     """Not just the end point: every accepted step and the dense output.
 
     Mid-trajectory errors can be far larger than end-point errors. On the
@@ -77,7 +82,8 @@ def test_whole_trajectory_against_exact_solution(problem, method):
     """
     rtol = 1e-8
     sol = _solve(problem, method, rtol, dense_output=True)
-    tq = np.linspace(*problem.t_span, 997)
+    assert problem.exact is not None and sol.sol is not None
+    tq = np.linspace(problem.t_span[0], problem.t_span[1], 997)
     exact_q = problem.exact(tq)
     scale = max(np.max(np.abs(exact_q)), 1e-300)
     bound = 1e5 * rtol * scale

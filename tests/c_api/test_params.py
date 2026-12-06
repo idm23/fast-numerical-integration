@@ -5,17 +5,20 @@ freshly constructed system with those values. This is what continuation
 relies on: one compiled kernel, many parameter values, no recompilation.
 """
 
+from collections.abc import Callable, Sequence
+
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import ComponentCrossing, solve_ivp
+from fast_numerical_integration.integrators import ComponentCrossing, OdeSystem, SolveResult, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.types import FloatArray, MethodOptions
 
-KW = dict(method="DOP853", rtol=1e-10, atol=1e-12)
+KW: MethodOptions = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12}
 
 
-def _same(a, b):
+def _same(a: SolveResult, b: SolveResult) -> None:
     assert a.nfev == b.nfev
     np.testing.assert_array_equal(a.t, b.t)
     np.testing.assert_array_equal(a.y, b.y)
@@ -31,7 +34,8 @@ def _same(a, b):
     (native.EulerRigidBody, [1.0, -0.5, -0.8], [0.0, 1.0, 1.0], 8.0),
     (native.ProtheroRobinson, [-50.0], [1.0], 2.0),
 ])
-def test_changing_params_equals_constructing_with_them(factory, values, y0, t_end):
+def test_changing_params_equals_constructing_with_them(factory: Callable[..., OdeSystem], values: Sequence[float],
+                                                       y0: FloatArray, t_end: float) -> None:
     fresh = factory(*values)
     reused = factory()  if factory is not native.ProtheroRobinson else factory(-1.0)
     reused.params = values
@@ -39,7 +43,7 @@ def test_changing_params_equals_constructing_with_them(factory, values, y0, t_en
     np.testing.assert_array_equal(reused.params, values)
 
 
-def test_params_metadata_and_validation():
+def test_params_metadata_and_validation() -> None:
     vdp = native.VanDerPol(3.0)
     assert vdp.n_params == 1
     assert vdp.param_names == ("mu",)
@@ -55,7 +59,7 @@ def test_params_metadata_and_validation():
     assert vdp.params[0] == 3.0
 
 
-def test_continuation_sweep_reuses_one_object():
+def test_continuation_sweep_reuses_one_object() -> None:
     """Van der Pol mu: 1 -> 20, one compiled kernel, matching fresh objects."""
     vdp = native.VanDerPol()
     for mu in (1.0, 2.0, 5.0, 10.0, 20.0):
@@ -65,11 +69,11 @@ def test_continuation_sweep_reuses_one_object():
         _same(a, b)
 
 
-def test_nbody_params_are_G_and_masses():
-    sys = NBodyGravity([1.0, 2.0, 3.0], G=1.5, n_dims=2)
+def test_nbody_params_are_g_and_masses() -> None:
+    sys = NBodyGravity([1.0, 2.0, 3.0], g=1.5, n_dims=2)
     assert sys.param_names == ("G", "m1", "m2", "m3")
     np.testing.assert_array_equal(sys.params, [1.5, 1.0, 2.0, 3.0])
-    assert sys.G == 1.5
+    assert sys.g == 1.5
     np.testing.assert_array_equal(sys.masses_array, [1.0, 2.0, 3.0])
     y = np.array([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5, -0.5, 0.0])
     f1 = sys(0.0, y)
@@ -77,7 +81,7 @@ def test_nbody_params_are_G_and_masses():
     np.testing.assert_allclose(sys(0.0, y)[6:], 4.0 * f1[6:], rtol=1e-14)
 
 
-def test_event_params_move_the_level():
+def test_event_params_move_the_level() -> None:
     ev = ComponentCrossing(0, 0.5)
     assert ev.param_names == ("value",)
     lin = native.LinearSystem([[0.0]], b=[1.0])     # y = t
@@ -90,12 +94,12 @@ def test_event_params_move_the_level():
     assert solve_ivp(lin, (0.0, 2.0), [0.0], events=te).t_events[0][0] == pytest.approx(0.7)
 
 
-def test_args_with_native_system_points_to_params():
+def test_args_with_native_system_points_to_params() -> None:
     with pytest.raises(TypeError, match="params"):
         solve_ivp(native.VanDerPol(), (0, 1), [2.0, 0.0], args=(3.0,))
 
 
-def test_every_native_system_is_gil_free():
+def test_every_native_system_is_gil_free() -> None:
     from fast_numerical_integration.problems import catalog
 
     for p in catalog.all_problems():

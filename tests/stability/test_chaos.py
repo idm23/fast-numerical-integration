@@ -9,14 +9,14 @@ meaningful checks are statistical: the solution must stay on the attractor.
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import Lorenz
 
 LYAPUNOV = 0.906
 
 
-def test_divergence_rate_estimates_the_lyapunov_exponent():
+def test_divergence_rate_estimates_the_lyapunov_exponent() -> None:
     p = catalog.get("lorenz")
     tq = np.linspace(0.0, 20.0, 401)
     a = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", rtol=1e-12, atol=1e-14, t_eval=tq)
@@ -29,7 +29,7 @@ def test_divergence_rate_estimates_the_lyapunov_exponent():
 
 @pytest.mark.parametrize("method", ["RK45", "DOP853"])
 @pytest.mark.parametrize("rtol", [1e-6, 1e-9])
-def test_error_stays_inside_the_lyapunov_envelope(method, rtol):
+def test_error_stays_inside_the_lyapunov_envelope(method: MethodName, rtol: float) -> None:
     """Global error grows no faster than ~rtol * exp(lambda_max t)."""
     p = catalog.get("lorenz")
     tq = np.linspace(0.0, 10.0, 101)
@@ -41,12 +41,12 @@ def test_error_stays_inside_the_lyapunov_envelope(method, rtol):
 
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853"])
-def test_stays_on_the_attractor(method):
+def test_stays_on_the_attractor(method: MethodName) -> None:
     sol = solve_ivp(Lorenz(), (0.0, 200.0), [-8.0, 8.0, 27.0], method=method, rtol=1e-6, atol=1e-9)
     assert sol.success
     x, y, z = sol.y[:, sol.t > 1.0]
     # Bounding box of the Lorenz attractor (rho=28).
-    assert np.abs(x).max() < 25 and np.abs(y).max() < 30 and 0 < z.min() and z.max() < 55
+    assert np.abs(x).max() < 25 and np.abs(y).max() < 30 and z.min() > 0 and z.max() < 55
     # Both lobes are visited.
     assert (x > 5).any() and (x < -5).any()
     # Long-time mean of z is ~ rho - 1 = 27 to within a few units.

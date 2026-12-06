@@ -29,35 +29,33 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp as scipy_solve_ivp
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems.catalog import Problem
 from fast_numerical_integration.testing import scipy_with_our_summation_order
+from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
 SLOW_PROBLEMS = {"kepler_long", "outer_solar_system", "figure_eight_long", "arenstorf_long",
                  "vdp_mu1000", "linear_stiff"}
 
 
-def _problem_params():
-    params = []
-    for p in catalog.all_problems():
-        marks = [pytest.mark.slow] if p.name in SLOW_PROBLEMS else []
-        params.append(pytest.param(p, id=p.name, marks=marks))
-    return params
+PROBLEM_PARAMS = [pytest.param(p, id=p.name, marks=[pytest.mark.slow] if p.name in SLOW_PROBLEMS else [])
+                  for p in catalog.all_problems()]
 
 
-def _tolerances(method):
+def _tolerances(method: MethodName) -> list[float]:
     return [1e-6] if method == "RK23" else [1e-6, 1e-10]
 
 
 # --- tests -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("problem", _problem_params())
-def test_bit_identical_to_scipy_with_matched_summation_order(problem, method):
+@pytest.mark.parametrize("problem", PROBLEM_PARAMS)
+def test_bit_identical_to_scipy_with_matched_summation_order(problem: Problem, method: MethodName) -> None:
     nat = problem.native()
     for rtol in _tolerances(method):
-        kw = dict(method=method, rtol=rtol, atol=rtol * 1e-3)
+        kw: MethodOptions = {"method": method, "rtol": rtol, "atol": rtol * 1e-3}
         with scipy_with_our_summation_order():
             ref = scipy_solve_ivp(nat, problem.t_span, problem.y0, **kw)
         sol = solve_ivp(nat, problem.t_span, problem.y0, **kw)
@@ -68,10 +66,10 @@ def test_bit_identical_to_scipy_with_matched_summation_order(problem, method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("problem", _problem_params())
-def test_matches_stock_scipy(problem, method):
+@pytest.mark.parametrize("problem", PROBLEM_PARAMS)
+def test_matches_stock_scipy(problem: Problem, method: MethodName) -> None:
     for rtol in _tolerances(method):
-        kw = dict(method=method, rtol=rtol, atol=rtol * 1e-3)
+        kw: MethodOptions = {"method": method, "rtol": rtol, "atol": rtol * 1e-3}
         with warnings.catch_warnings():
             # Rejected trial steps on stiff problems may overflow in the NumPy RHS.
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -102,8 +100,8 @@ def test_matches_stock_scipy(problem, method):
             assert err_ours <= 2.0 * err_scipy + bound, (err_ours, err_scipy)
 
 
-@pytest.mark.parametrize("problem", _problem_params())
-def test_native_rhs_matches_numpy_rhs(problem):
+@pytest.mark.parametrize("problem", PROBLEM_PARAMS)
+def test_native_rhs_matches_numpy_rhs(problem: Problem) -> None:
     t1 = problem.t_span[1] if not problem.expect_failure else 0.9
     ts = np.linspace(problem.t_span[0], t1, 9)
     ys = solve_ivp(problem.native(), (problem.t_span[0], t1), problem.y0, method="DOP853",

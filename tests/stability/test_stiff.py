@@ -12,14 +12,15 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp as scipy_solve_ivp
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.testing import scipy_with_our_summation_order
+from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
 
 
-def _nfev(name, method, rtol):
+def _nfev(name: str, method: MethodName, rtol: float) -> int:
     p = catalog.get(name)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)
     assert sol.success
@@ -27,7 +28,7 @@ def _nfev(name, method, rtol):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_vdp_cost_scales_with_stiffness(method):
+def test_vdp_cost_scales_with_stiffness(method: MethodName) -> None:
     n100 = _nfev("vdp_mu100", method, 1e-6)
     n1000 = _nfev("vdp_mu1000", method, 1e-6)
     # Stability-limited step ~ 1/mu  =>  ~10x the work for 10x the stiffness.
@@ -35,20 +36,20 @@ def test_vdp_cost_scales_with_stiffness(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_vdp_mu1000_cost_independent_of_tolerance(method):
+def test_vdp_mu1000_cost_independent_of_tolerance(method: MethodName) -> None:
     loose, tight = _nfev("vdp_mu1000", method, 1e-3), _nfev("vdp_mu1000", method, 1e-7)
     assert tight < 1.2 * loose
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_vdp_nonstiff_cost_does_depend_on_tolerance(method):
+def test_vdp_nonstiff_cost_does_depend_on_tolerance(method: MethodName) -> None:
     loose, tight = _nfev("vdp_mu1", method, 1e-3), _nfev("vdp_mu1", method, 1e-9)
     assert tight > 3 * loose
 
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("mu", [1, 10, 100, 1000])
-def test_vdp_accuracy(method, mu):
+def test_vdp_accuracy(method: MethodName, mu: float) -> None:
     p = catalog.get(f"vdp_mu{mu}")
     rtol = 1e-7
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)
@@ -56,7 +57,7 @@ def test_vdp_accuracy(method, mu):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_robertson_matches_radau(method):
+def test_robertson_matches_radau(method: MethodName) -> None:
     p = catalog.get("robertson")
     rtol = 1e-7
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=1e-12)
@@ -70,7 +71,7 @@ def test_robertson_matches_radau(method):
 LOOSE_RTOLS = (1e-3, 2e-3, 5e-3, 1e-2)
 
 
-def test_rk45_loose_tolerance_instability_on_robertson_matches_scipy():
+def test_rk45_loose_tolerance_instability_on_robertson_matches_scipy() -> None:
     """Documented explicit-RK pathology, reproduced exactly.
 
     At loose tolerances RK45 accepts a run of steps in which y2 and y3
@@ -93,7 +94,7 @@ def test_rk45_loose_tolerance_instability_on_robertson_matches_scipy():
     p = catalog.get("robertson")
     unstable = {"ours": 0, "scipy": 0}
     for rtol in LOOSE_RTOLS:
-        kw = dict(method="RK45", rtol=rtol, atol=rtol * 1e-3)
+        kw: MethodOptions = {"method": "RK45", "rtol": rtol, "atol": rtol * 1e-3}
         ours = solve_ivp(p.native(), p.t_span, p.y0, **kw)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)

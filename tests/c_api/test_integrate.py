@@ -8,13 +8,15 @@ endpoint, same events.
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from typing import Never
 
 import numpy as np
 import pytest
 
 from fast_numerical_integration.batch import integrate_batch
-from fast_numerical_integration.integrators import ComponentCrossing, integrate, solve_ivp
+from fast_numerical_integration.integrators import ComponentCrossing, IntegrateResult, MethodName, integrate, solve_ivp
 from fast_numerical_integration.problems import catalog, events, native
+from fast_numerical_integration.types import FloatArray, MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
 PROBLEMS = ["A3", "B5", "C5", "D5", "E3", "arenstorf", "pleiades", "vdp_mu100", "robertson", "lorenz"]
@@ -29,11 +31,11 @@ REVERSIBLE = {"A3", "B5", "C5", "D5", "E3", "arenstorf", "pleiades"}
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("name", PROBLEMS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
-def test_integrate_matches_solve_ivp_bit_for_bit(name, method, backward):
+def test_integrate_matches_solve_ivp_bit_for_bit(name: str, method: MethodName, backward: bool) -> None:
     if backward and name not in REVERSIBLE:
         pytest.skip("not well-posed backward in time")
     p = catalog.get(name)
-    kw = dict(method=method, rtol=1e-7, atol=1e-10)
+    kw: MethodOptions = {"method": method, "rtol": 1e-7, "atol": 1e-10}
     if backward:
         y_end = solve_ivp(p.native(), p.t_span, p.y0, **kw).y[:, -1]
         span, y0 = (p.t_span[1], p.t_span[0]), y_end
@@ -50,24 +52,24 @@ def test_integrate_matches_solve_ivp_bit_for_bit(name, method, backward):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_integrate_events_match_solve_ivp(method):
+def test_integrate_events_match_solve_ivp(method: MethodName) -> None:
     sc = events.kepler_apsides(e=0.6, n_orbits=4)
-    kw = dict(method=method, rtol=1e-9, atol=1e-12)
+    kw: MethodOptions = {"method": method, "rtol": 1e-9, "atol": 1e-12}
     ref = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
     res = integrate(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
     assert res.gil_released
     assert res.n_event_records == sum(t.size for t in ref.t_events)
-    for a, b, ya, yb in zip(res.t_events, ref.t_events, res.y_events, ref.y_events):
+    for a, b, ya, yb in zip(res.t_events, ref.t_events, res.y_events, ref.y_events, strict=True):
         np.testing.assert_array_equal(a, b)
         np.testing.assert_array_equal(ya, yb)
     np.testing.assert_array_equal(res.y, ref.y[:, -1])
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_integrate_terminal_event_endpoint(method):
+def test_integrate_terminal_event_endpoint(method: MethodName) -> None:
     p = catalog.get("D3")
     stop = native.DotProductEvent([0, 1], [2, 3], direction=-1, terminal=2)   # 2nd apoapsis
-    kw = dict(method=method, rtol=1e-10, atol=1e-13)
+    kw: MethodOptions = {"method": method, "rtol": 1e-10, "atol": 1e-13}
     ref = solve_ivp(p.native(), p.t_span, p.y0, events=stop, **kw)
     res = integrate(p.native(), p.t_span, p.y0, events=stop, **kw)
     assert res.status == ref.status == 1
@@ -76,10 +78,10 @@ def test_integrate_terminal_event_endpoint(method):
     assert res.nfev == ref.nfev
 
 
-def test_integrate_with_python_callables_keeps_the_gil():
+def test_integrate_with_python_callables_keeps_the_gil() -> None:
     p = catalog.get("B1")
 
-    def ev(t, y):
+    def ev(t: float, y: FloatArray) -> float:
         return y[0] - 1.0
 
     res = integrate(p.rhs, p.t_span, p.y0, method="RK45", events=ev, rtol=1e-8, atol=1e-10)
@@ -94,21 +96,21 @@ def test_integrate_with_python_callables_keeps_the_gil():
         integrate(p.native(), p.t_span, p.y0, events=ev, release_gil=True)
 
 
-def test_integrate_python_exceptions_propagate():
-    def bad(t, y):
+def test_integrate_python_exceptions_propagate() -> None:
+    def bad(t: float, y: FloatArray) -> Never:
         raise ZeroDivisionError("boom")
 
     with pytest.raises(ZeroDivisionError, match="boom"):
         integrate(bad, (0.0, 1.0), [1.0])
 
-    def bad_event(t, y):
+    def bad_event(t: float, y: FloatArray) -> Never:
         raise KeyError("event boom")
 
     with pytest.raises(KeyError, match="event boom"):
         integrate(native.Kepler2D(), (0.0, 1.0), [1.0, 0.0, 0.0, 1.0], events=bad_event)
 
 
-def test_integrate_record_capacity():
+def test_integrate_record_capacity() -> None:
     lin = native.LinearSystem([[0.0, 1.0], [-1.0, 0.0]])
     res = integrate(lin, (0.0, 20 * np.pi + 1.0), [0.0, 1.0], method="DOP853", rtol=1e-10,
                     atol=1e-12, events=ComponentCrossing(0), max_records=5)
@@ -118,12 +120,12 @@ def test_integrate_record_capacity():
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_unstable_reverse_time_runs_match(method):
+def test_unstable_reverse_time_runs_match(method: MethodName) -> None:
     """Van der Pol (mu = 100) backward from its limit cycle: the cycle repels
     in reverse time. DOP853 ends with "step size too small" while RK23/RK45
     get through. Whatever the outcome, both entry points must agree exactly."""
     p = catalog.get("vdp_mu100")
-    kw = dict(method=method, rtol=1e-7, atol=1e-10)
+    kw: MethodOptions = {"method": method, "rtol": 1e-7, "atol": 1e-10}
     y_end = solve_ivp(p.native(), p.t_span, p.y0, **kw).y[:, -1]
     span = (p.t_span[1], p.t_span[0])
     ref = solve_ivp(p.native(), span, y_end, **kw)
@@ -137,14 +139,14 @@ def test_unstable_reverse_time_runs_match(method):
     np.testing.assert_array_equal(res.y, ref.y[:, -1])
 
 
-def test_integrate_blowup_reports_failure():
+def test_integrate_blowup_reports_failure() -> None:
     res = integrate(native.Quadratic(), (0.0, 2.0), [1.0], method="DOP853", rtol=1e-8, atol=1e-11)
     assert res.status == -1 and not res.success
     assert "step size" in res.message
     assert abs(res.t - 1.0) < 1e-6
 
 
-def test_integrate_validation():
+def test_integrate_validation() -> None:
     k = native.Kepler2D()
     with pytest.raises(ValueError, match="expects 4"):
         integrate(k, (0, 1), [1.0, 0.0])
@@ -156,15 +158,15 @@ def test_integrate_validation():
         integrate(k, (0, 1), [1, 0, 0, 1], events=ComponentCrossing(9))
 
 
-def test_threads_run_concurrently_and_agree():
+def test_threads_run_concurrently_and_agree() -> None:
     """Same system object from 8 threads, GIL released: identical results."""
     p = catalog.get("pleiades")
     sys = p.native()
-    kw = dict(method="DOP853", rtol=1e-10, atol=1e-12)
+    kw: MethodOptions = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12}
     ref = integrate(sys, p.t_span, p.y0, **kw)
-    seen = set()
+    seen: set[int] = set()
 
-    def work(_):
+    def work(_: int) -> IntegrateResult:
         seen.add(threading.get_ident())
         return integrate(sys, p.t_span, p.y0, **kw)
 
@@ -180,43 +182,43 @@ def test_threads_run_concurrently_and_agree():
 # --- batch: the C API used from another Cython module ------------------------------
 
 @pytest.mark.parametrize("method", METHODS)
-def test_batch_matches_individual_solves(method):
+def test_batch_matches_individual_solves(method: MethodName) -> None:
     p = catalog.get("D4")
     rng = np.random.default_rng(3)
-    Y0 = p.y0 + 0.01 * rng.standard_normal((12, 4))
-    T1 = rng.uniform(1.0, 20.0, 12)
-    out = integrate_batch(p.native(), 0.0, T1, Y0, method=method, rtol=1e-9, atol=1e-12)
+    y0 = p.y0 + 0.01 * rng.standard_normal((12, 4))
+    t1 = rng.uniform(1.0, 20.0, 12)
+    out = integrate_batch(p.native(), 0.0, t1, y0, method=method, rtol=1e-9, atol=1e-12)
     for k in range(12):
-        ref = solve_ivp(p.native(), (0.0, T1[k]), Y0[k], method=method, rtol=1e-9, atol=1e-12)
+        ref = solve_ivp(p.native(), (0.0, t1[k]), y0[k], method=method, rtol=1e-9, atol=1e-12)
         np.testing.assert_array_equal(out["y"][k], ref.y[:, -1])
         assert out["nfev"][k] == ref.nfev
-        assert out["t"][k] == T1[k]
+        assert out["t"][k] == t1[k]
     assert np.all(out["status"] == 0)
 
 
-def test_batch_multiple_shooting_segments_chain():
+def test_batch_multiple_shooting_segments_chain() -> None:
     """Segments [t_k, t_k+1] propagated in parallel compose to the full solve."""
     p = catalog.get("arenstorf")
     nodes = np.linspace(*p.t_span, 9)
-    kw = dict(rtol=1e-12, atol=1e-14)
-    full = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True, **kw)
-    Y0 = full.sol(nodes[:-1]).T
-    out = integrate_batch(p.native(), nodes[:-1], nodes[1:], Y0, n_threads=4, **kw)
+    rtol, atol = 1e-12, 1e-14
+    full = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True, rtol=rtol, atol=atol)
+    y0 = full.sol(nodes[:-1]).T
+    out = integrate_batch(p.native(), nodes[:-1], nodes[1:], y0, n_threads=4, rtol=rtol, atol=atol)
     defects = out["y"] - full.sol(nodes[1:]).T
     assert np.max(np.abs(defects)) < 1e-9
 
 
-def test_batch_threads_agree_with_serial():
+def test_batch_threads_agree_with_serial() -> None:
     p = catalog.get("C5")
     rng = np.random.default_rng(0)
-    Y0 = p.y0 * (1 + 1e-4 * rng.standard_normal((40, 30)))
-    a = integrate_batch(p.native(), 0.0, 20.0, Y0, rtol=1e-8, atol=1e-11, n_threads=1)
-    b = integrate_batch(p.native(), 0.0, 20.0, Y0, rtol=1e-8, atol=1e-11, n_threads=6)
+    y0 = p.y0 * (1 + 1e-4 * rng.standard_normal((40, 30)))
+    a = integrate_batch(p.native(), 0.0, 20.0, y0, rtol=1e-8, atol=1e-11, n_threads=1)
+    b = integrate_batch(p.native(), 0.0, 20.0, y0, rtol=1e-8, atol=1e-11, n_threads=6)
     np.testing.assert_array_equal(a["y"], b["y"])
     np.testing.assert_array_equal(a["nfev"], b["nfev"])
 
 
-def test_batch_requires_native_system():
+def test_batch_requires_native_system() -> None:
     from fast_numerical_integration.integrators import PythonOdeSystem
 
     with pytest.raises(TypeError, match="native"):
