@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from fast_numerical_integration.nbody import NBodyGravity
+from fast_numerical_integration.types import FloatArray
 
 N_BODIES = 3
 N_DIMS = 2
@@ -30,10 +31,10 @@ _SOFTENING2 = 1e-12
 
 def three_body_rhs(
     t: float,
-    y: np.ndarray,
-    masses: np.ndarray,
-    G: float = 1.0,
-) -> np.ndarray:
+    y: FloatArray,
+    masses: FloatArray,
+    g: float = 1.0,
+) -> FloatArray:
     """Return dy/dt for the planar three-body problem.
 
     Parameters
@@ -44,7 +45,7 @@ def three_body_rhs(
         Packed state; see module docstring.
     masses : ndarray, shape (3,)
         Body masses.
-    G : float
+    g : float
         Gravitational constant (``1.0`` in the non-dimensional figure-eight units).
     """
     positions = y[: N_BODIES * N_DIMS].reshape(N_BODIES, N_DIMS)
@@ -57,7 +58,7 @@ def three_body_rhs(
     np.fill_diagonal(inv_dist3, 0.0)  # no self-interaction
 
     # a_i = G * sum_j m_j (r_j - r_i) / |r_j - r_i|^3
-    accel = G * np.einsum("ij,ijk,j->ik", inv_dist3, diff, masses)
+    accel = g * np.einsum("ij,ijk,j->ik", inv_dist3, diff, masses)
 
     dydt = np.empty_like(y)
     dydt[: N_BODIES * N_DIMS] = velocities.reshape(-1)
@@ -65,7 +66,7 @@ def three_body_rhs(
     return dydt
 
 
-def total_energy(y: np.ndarray, masses: np.ndarray, G: float = 1.0) -> float:
+def total_energy(y: FloatArray, masses: FloatArray, g: float = 1.0) -> float:
     """Total mechanical energy (kinetic + gravitational potential).
 
     Conserved by the exact dynamics; used to gauge integrator accuracy.
@@ -79,11 +80,11 @@ def total_energy(y: np.ndarray, masses: np.ndarray, G: float = 1.0) -> float:
     for i in range(N_BODIES):
         for j in range(i + 1, N_BODIES):
             r = np.linalg.norm(positions[j] - positions[i])
-            potential -= G * masses[i] * masses[j] / r
+            potential -= g * masses[i] * masses[j] / r
     return float(kinetic + potential)
 
 
-def figure_eight_initial_conditions() -> tuple[np.ndarray, np.ndarray, float, float]:
+def figure_eight_initial_conditions() -> tuple[FloatArray, FloatArray, float, float]:
     """Classic Chenciner-Montgomery figure-eight choreography.
 
     Three equal unit masses chase each other around a single figure-eight curve.
@@ -96,7 +97,7 @@ def figure_eight_initial_conditions() -> tuple[np.ndarray, np.ndarray, float, fl
         Initial packed state.
     masses : ndarray, shape (3,)
         Unit masses.
-    G : float
+    g : float
         Gravitational constant (1.0).
     period : float
         Orbital period T.
@@ -113,9 +114,9 @@ def figure_eight_initial_conditions() -> tuple[np.ndarray, np.ndarray, float, fl
 
     y0 = np.concatenate([r1, r2, r3, v1, v2, v3])
     masses = np.ones(N_BODIES)
-    G = 1.0
+    g = 1.0
     period = 6.32591398  # T for these non-dimensional units
-    return y0, masses, G, period
+    return y0, masses, g, period
 
 
 @dataclass
@@ -126,30 +127,30 @@ class ThreeBodySystem:
     so the physics is defined exactly once.
     """
 
-    masses: np.ndarray
-    G: float
-    y0: np.ndarray
+    masses: FloatArray
+    g: float
+    y0: FloatArray
     period: float
     name: str = "three-body"
 
-    def rhs(self, t: float, y: np.ndarray) -> np.ndarray:
+    def rhs(self, t: float, y: FloatArray) -> FloatArray:
         """``f(t, y)`` closure ready for ``solve_ivp`` or our own integrators."""
-        return three_body_rhs(t, y, self.masses, self.G)
+        return three_body_rhs(t, y, self.masses, self.g)
 
     def native_rhs(self) -> NBodyGravity:
         """Compiled RHS for the Cython integrators (same physics as :meth:`rhs`)."""
         return NBodyGravity(
-            self.masses, G=self.G, n_dims=N_DIMS, softening2=_SOFTENING2
+            self.masses, g=self.g, n_dims=N_DIMS, softening2=_SOFTENING2
         )
 
-    def energy(self, y: np.ndarray) -> float:
+    def energy(self, y: FloatArray) -> float:
         """Total mechanical energy of state ``y``."""
-        return total_energy(y, self.masses, self.G)
+        return total_energy(y, self.masses, self.g)
 
 
 def figure_eight_system() -> ThreeBodySystem:
     """Return a :class:`ThreeBodySystem` for the figure-eight choreography."""
-    y0, masses, G, period = figure_eight_initial_conditions()
+    y0, masses, g, period = figure_eight_initial_conditions()
     return ThreeBodySystem(
-        masses=masses, G=G, y0=y0, period=period, name="figure-eight"
+        masses=masses, g=g, y0=y0, period=period, name="figure-eight"
     )

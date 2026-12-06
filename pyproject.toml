@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fast-numerical-integration"
-version = "0.6.1"
+version = "0.7.0"
 description = "Fast Cython RK23/RK45/DOP853 integrators that reproduce scipy.integrate.solve_ivp step for step, with a GIL-free C API"
 readme = "README.md"
 license = "MIT"
@@ -54,6 +54,11 @@ fni-suite = "fast_numerical_integration.suite:main"
 dev = [
     "pytest>=8.0",
     "matplotlib>=3.8",
+    "pyright>=1.1.390",
+    "ruff>=0.9",
+    # The build requirements, so pyright resolves setup.py's imports.
+    "cython>=3.0",
+    "setuptools>=77",
 ]
 
 [tool.setuptools.packages.find]
@@ -68,6 +73,36 @@ cache-keys = [
     { file = "src/**/*.pyx" },
     { file = "src/**/*.pxd" },
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+# The compiled modules' stubs (.pyi) are checked too; Cython sources are not Python.
+extend-include = ["*.pyi"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "N",       # pep8 naming
+    "UP",      # pyupgrade
+    "B",       # bugbear
+    "C4",      # comprehensions
+    "DTZ",     # naive datetimes
+    "T20",     # print: use logging
+    "SIM",     # simplifiable constructs
+    "PTH",     # pathlib over os.path
+    "RUF",     # ruff's own checks
+    "ANN",     # every function annotated, never with Any
+]
+
+[tool.pyright]
+include = ["src", "tests", "examples", "setup.py"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# A suppression comment must not silence the checker: fix the code instead.
+enableTypeIgnoreComments = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

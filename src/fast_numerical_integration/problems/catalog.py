@@ -23,20 +23,27 @@ Geometric / long-time
     data integrated for 2e5 days).
 """
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Callable, Mapping
+from functools import cache
+from typing import TypeAlias
 
 import numpy as np
+import numpy.typing as npt
 from scipy.linalg import expm
 from scipy.special import ellipj
 
-from fast_numerical_integration.integrators import OdeSystem, solve_ivp
+from fast_numerical_integration.integrators import OdeSystem, SolveResult, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import native
 from fast_numerical_integration.three_body import figure_eight_system
+from fast_numerical_integration.types import FloatArray, Rhs, StateFunction, TimeFunction
 
 GROUPS = ("detest", "hairer", "long_time", "stability")
+
+#: A value of :attr:`Problem.plot_opts`: a flag, a number, per-component scales, or
+#: ``(x, y, label)`` bodies to mark.
+PlotOption: TypeAlias = bool | float | tuple[float, ...] | list[tuple[float, float, str]]
 
 
 @dataclass(frozen=True, eq=False)
@@ -66,18 +73,18 @@ class Problem:
     name: str
     title: str
     group: str
-    rhs: Callable
+    rhs: Rhs
     native: Callable[[], OdeSystem]
-    y0: np.ndarray
-    t_span: tuple
-    exact: Callable | None = None
-    y_end_ref: np.ndarray | None = None
+    y0: FloatArray
+    t_span: tuple[float, float]
+    exact: TimeFunction | None = None
+    y_end_ref: FloatArray | None = None
     ref_source: str = ""
-    invariants: Mapping[str, Callable] = field(default_factory=dict)
+    invariants: Mapping[str, StateFunction] = field(default_factory=dict)
     plot: str = "timeseries"
-    plot_pairs: tuple = ()
-    labels: tuple = ()
-    plot_opts: Mapping = field(default_factory=dict)
+    plot_pairs: tuple[tuple[int, int], ...] = ()
+    labels: tuple[str, ...] = ()
+    plot_opts: Mapping[str, PlotOption] = field(default_factory=dict)
     stiff: bool = False
     expect_failure: bool = False
     notes: str = ""
@@ -97,100 +104,100 @@ class Problem:
 # Helpers for exact solutions and invariants
 # =============================================================================
 
-def _linear_exact(A, y0, t0=0.0):
-    A = np.asarray(A, dtype=float)
-    y0 = np.asarray(y0, dtype=float)
+def _linear_exact(a: npt.ArrayLike, y0: npt.ArrayLike, t0: float = 0.0) -> TimeFunction:
+    matrix = np.asarray(a, dtype=float)
+    start = np.asarray(y0, dtype=float)
 
-    def exact(t):
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-        return np.column_stack([expm(A * (ti - t0)) @ y0 for ti in t])
+    def exact(t: FloatArray) -> FloatArray:
+        ts = np.atleast_1d(np.asarray(t, dtype=float))
+        return np.column_stack([expm(matrix * (ti - t0)) @ start for ti in ts]).astype(np.float64)
 
     return exact
 
 
-def kepler_exact(e: float):
+def kepler_exact(e: float) -> TimeFunction:
     """Exact solution of the planar Kepler problem (mu = 1, a = 1) starting at
     periapsis ``(1 - e, 0)`` with speed ``sqrt((1 + e) / (1 - e))``."""
     b = np.sqrt(1.0 - e * e)
 
-    def exact(t):
-        M = np.atleast_1d(np.asarray(t, dtype=float))
-        E = M + e * np.sin(M)
+    def exact(t: FloatArray) -> FloatArray:
+        mean = np.atleast_1d(np.asarray(t, dtype=float))
+        ecc = mean + e * np.sin(mean)
         for _ in range(60):
-            E = E - (E - e * np.sin(E) - M) / (1.0 - e * np.cos(E))
-        Edot = 1.0 / (1.0 - e * np.cos(E))
-        return np.vstack([np.cos(E) - e, b * np.sin(E), -np.sin(E) * Edot, b * np.cos(E) * Edot])
+            ecc = ecc - (ecc - e * np.sin(ecc) - mean) / (1.0 - e * np.cos(ecc))
+        ecc_dot = 1.0 / (1.0 - e * np.cos(ecc))
+        return np.vstack([np.cos(ecc) - e, b * np.sin(ecc), -np.sin(ecc) * ecc_dot, b * np.cos(ecc) * ecc_dot])
 
     return exact
 
 
-def kepler_y0(e: float) -> np.ndarray:
+def kepler_y0(e: float) -> FloatArray:
     return np.array([1.0 - e, 0.0, 0.0, np.sqrt((1.0 + e) / (1.0 - e))])
 
 
-def kepler_invariants():
-    def energy(y):
+def kepler_invariants() -> dict[str, StateFunction]:
+    def energy(y: FloatArray) -> FloatArray:
         return 0.5 * (y[2] ** 2 + y[3] ** 2) - 1.0 / np.hypot(y[0], y[1])
 
-    def angular_momentum(y):
+    def angular_momentum(y: FloatArray) -> FloatArray:
         return y[0] * y[3] - y[1] * y[2]
 
-    def runge_lenz(y):
+    def runge_lenz(y: FloatArray) -> FloatArray:
         r = np.hypot(y[0], y[1])
-        L = y[0] * y[3] - y[1] * y[2]
-        ax = y[3] * L - y[0] / r
-        ay = -y[2] * L - y[1] / r
+        h = y[0] * y[3] - y[1] * y[2]
+        ax = y[3] * h - y[0] / r
+        ay = -y[2] * h - y[1] / r
         return np.hypot(ax, ay)
 
     return {"energy": energy, "angular momentum": angular_momentum, "Runge-Lenz |A|": runge_lenz}
 
 
-def _kepler_rhs(t, y):
+def _kepler_rhs(t: float, y: FloatArray) -> FloatArray:
     r3 = np.hypot(y[0], y[1]) ** 3
     return np.array([y[2], y[3], -y[0] / r3, -y[1] / r3])
 
 
-def nbody_rhs(masses, G, n_dims):
-    masses = np.asarray(masses, dtype=float)
-    N = masses.size
+def nbody_rhs(masses: npt.ArrayLike, g: float, n_dims: int) -> Rhs:
+    m = np.asarray(masses, dtype=float)
+    n = m.size
 
-    def rhs(t, y):
-        pos = y[: N * n_dims].reshape(N, n_dims)
+    def rhs(t: float, y: FloatArray) -> FloatArray:
+        pos = y[: n * n_dims].reshape(n, n_dims)
         diff = pos[np.newaxis, :, :] - pos[:, np.newaxis, :]
         d2 = np.sum(diff * diff, axis=-1)
         np.fill_diagonal(d2, 1.0)
         inv3 = d2 ** -1.5
         np.fill_diagonal(inv3, 0.0)
-        acc = G * np.einsum("ij,ijk,j->ik", inv3, diff, masses)
-        return np.concatenate([y[N * n_dims:], acc.reshape(-1)])
+        acc = g * np.einsum("ij,ijk,j->ik", inv3, diff, m)
+        return np.concatenate([y[n * n_dims:], acc.reshape(-1)])
 
     return rhs
 
 
-def nbody_invariants(masses, G, n_dims):
-    masses = np.asarray(masses, dtype=float)
-    N = masses.size
+def nbody_invariants(masses: npt.ArrayLike, g: float, n_dims: int) -> dict[str, StateFunction]:
+    m = np.asarray(masses, dtype=float)
+    n = m.size
 
-    def split(y):
-        pos = y[: N * n_dims].reshape(N, n_dims, -1)
-        vel = y[N * n_dims:].reshape(N, n_dims, -1)
+    def split(y: FloatArray) -> tuple[FloatArray, FloatArray]:
+        pos = y[: n * n_dims].reshape(n, n_dims, -1)
+        vel = y[n * n_dims:].reshape(n, n_dims, -1)
         return pos, vel
 
-    def energy(y):
+    def energy(y: FloatArray) -> FloatArray:
         pos, vel = split(y)
-        kin = 0.5 * np.einsum("i,idm->m", masses, vel * vel)
+        kin = 0.5 * np.einsum("i,idm->m", m, vel * vel)
         pot = np.zeros(y.shape[1])
-        for i in range(N):
-            for j in range(i + 1, N):
-                pot -= G * masses[i] * masses[j] / np.linalg.norm(pos[j] - pos[i], axis=0)
+        for i in range(n):
+            for j in range(i + 1, n):
+                pot -= g * m[i] * m[j] / np.linalg.norm(pos[j] - pos[i], axis=0)
         return kin + pot
 
-    def angular_momentum(y):
+    def angular_momentum(y: FloatArray) -> FloatArray:
         pos, vel = split(y)
         if n_dims == 2:
-            return np.einsum("i,im->m", masses, pos[:, 0] * vel[:, 1] - pos[:, 1] * vel[:, 0])
-        L = np.einsum("i,idm->dm", masses, np.cross(pos, vel, axis=1))
-        return np.linalg.norm(L, axis=0)
+            return np.einsum("i,im->m", m, pos[:, 0] * vel[:, 1] - pos[:, 1] * vel[:, 0])
+        h = np.einsum("i,idm->dm", m, np.cross(pos, vel, axis=1))
+        return np.linalg.norm(h, axis=0)
 
     return {"energy": energy, "angular momentum": angular_momentum}
 
@@ -202,7 +209,7 @@ def nbody_invariants(masses, G, n_dims):
 DETEST_SOURCE = "DETEST (Hull et al. 1972; Enright & Pryce 1987 via Burkardt TEST_ODE)"
 
 
-def _detest_A():
+def _detest_a() -> list[Problem]:
     probs = []
     probs.append(Problem(
         "A1", "Exponential decay", "detest", lambda t, y: -y,
@@ -232,10 +239,10 @@ def _detest_A():
     return probs
 
 
-def _detest_B():
+def _detest_b() -> list[Problem]:
     probs = []
 
-    def b1(t, y):
+    def b1(t: float, y: FloatArray) -> FloatArray:
         return np.array([2.0 * y[0] * (1.0 - y[1]), -y[1] * (1.0 - y[0])])
 
     probs.append(Problem(
@@ -245,15 +252,15 @@ def _detest_B():
                     lambda y: y[0] - np.log(y[0]) + 2.0 * (y[1] - np.log(y[1]))},
         plot="phase", plot_pairs=((0, 1),), labels=("prey", "predator")))
 
-    A_b2 = np.array([[-1.0, 1.0, 0.0], [1.0, -2.0, 1.0], [0.0, 1.0, -1.0]])
+    a_b2 = np.array([[-1.0, 1.0, 0.0], [1.0, -2.0, 1.0], [0.0, 1.0, -1.0]])
     probs.append(Problem(
-        "B2", "Linear 3x3 chain", "detest", lambda t, y: A_b2 @ y,
-        lambda: native.LinearSystem(A_b2), np.array([2.0, 0.0, 1.0]), (0.0, 20.0),
-        exact=_linear_exact(A_b2, [2.0, 0.0, 1.0]),
+        "B2", "Linear 3x3 chain", "detest", lambda t, y: a_b2 @ y,
+        lambda: native.LinearSystem(a_b2), np.array([2.0, 0.0, 1.0]), (0.0, 20.0),
+        exact=_linear_exact(a_b2, [2.0, 0.0, 1.0]),
         y_end_ref=np.array([1.000000001030576, 1.000000000000000, 0.9999999989694235]),
         ref_source=DETEST_SOURCE, invariants={"sum y": lambda y: y.sum(axis=0)}))
 
-    def b3(t, y):
+    def b3(t: float, y: FloatArray) -> FloatArray:
         return np.array([-y[0], y[0] - y[1] ** 2, y[1] ** 2])
 
     probs.append(Problem(
@@ -261,7 +268,7 @@ def _detest_B():
         y_end_ref=np.array([2.061153488557776e-09, 5.257228022048349e-02, 9.474277177183630e-01]),
         ref_source=DETEST_SOURCE, invariants={"sum y": lambda y: y.sum(axis=0)}))
 
-    def b4(t, y):
+    def b4(t: float, y: FloatArray) -> FloatArray:
         norm = np.hypot(y[0], y[1])
         return np.array([-y[1] - y[0] * y[2] / norm, y[0] - y[1] * y[2] / norm, y[0] / norm])
 
@@ -270,10 +277,10 @@ def _detest_B():
         y_end_ref=np.array([9.826950928005993e-01, 2.198447081694832e00, 9.129452507276399e-01]),
         ref_source=DETEST_SOURCE, plot="phase", plot_pairs=((0, 1),)))
 
-    def b5(t, y):
+    def b5(t: float, y: FloatArray) -> FloatArray:
         return np.array([y[1] * y[2], -y[0] * y[2], -0.51 * y[0] * y[1]])
 
-    def b5_exact(t):
+    def b5_exact(t: FloatArray) -> FloatArray:
         sn, cn, dn, _ = ellipj(np.atleast_1d(t), 0.51)
         return np.vstack([sn, cn, dn])
 
@@ -287,7 +294,7 @@ def _detest_B():
     return probs
 
 
-def _tridiagonal(n):
+def _tridiagonal(n: int) -> FloatArray:
     return -2.0 * np.eye(n) + np.eye(n, k=1) + np.eye(n, k=-1)
 
 
@@ -340,66 +347,66 @@ C5_END = np.array([
 ])
 
 
-def heliocentric_rhs(masses, m0, k2):
-    masses = np.asarray(masses, dtype=float)
-    N = masses.size
+def heliocentric_rhs(masses: npt.ArrayLike, m0: float, k2: float) -> Rhs:
+    m = np.asarray(masses, dtype=float)
+    n = m.size
 
-    def rhs(t, y):
-        q = y[: 3 * N].reshape(N, 3)
+    def rhs(t: float, y: FloatArray) -> FloatArray:
+        q = y[: 3 * n].reshape(n, 3)
         r3 = np.linalg.norm(q, axis=1) ** 3
-        acc = -(m0 + masses)[:, None] * q / r3[:, None]
-        for i in range(N):
-            for j in range(N):
+        acc = -(m0 + m)[:, None] * q / r3[:, None]
+        for i in range(n):
+            for j in range(n):
                 if j != i:
                     d = q[j] - q[i]
-                    acc[i] += masses[j] * (d / np.linalg.norm(d) ** 3 - q[j] / r3[j])
-        return np.concatenate([y[3 * N:], k2 * acc.reshape(-1)])
+                    acc[i] += m[j] * (d / np.linalg.norm(d) ** 3 - q[j] / r3[j])
+        return np.concatenate([y[3 * n:], k2 * acc.reshape(-1)])
 
     return rhs
 
 
-def heliocentric_invariants(masses, m0, k2):
+def heliocentric_invariants(masses: npt.ArrayLike, m0: float, k2: float) -> dict[str, StateFunction]:
     """Barycentric energy and angular momentum of a heliocentric state."""
-    masses = np.asarray(masses, dtype=float)
-    N = masses.size
-    all_m = np.concatenate([[m0], masses])
-    M = all_m.sum()
+    m = np.asarray(masses, dtype=float)
+    n = m.size
+    all_m = np.concatenate([[m0], m])
+    total = all_m.sum()
 
-    def barycentric(y):
-        q = y[: 3 * N].reshape(N, 3, -1)
-        v = y[3 * N:].reshape(N, 3, -1)
-        q_sun = -np.einsum("i,idm->dm", masses, q) / M
-        v_sun = -np.einsum("i,idm->dm", masses, v) / M
+    def barycentric(y: FloatArray) -> tuple[FloatArray, FloatArray]:
+        q = y[: 3 * n].reshape(n, 3, -1)
+        v = y[3 * n:].reshape(n, 3, -1)
+        q_sun = -np.einsum("i,idm->dm", m, q) / total
+        v_sun = -np.einsum("i,idm->dm", m, v) / total
         pos = np.concatenate([q_sun[None], q + q_sun[None]], axis=0)
         vel = np.concatenate([v_sun[None], v + v_sun[None]], axis=0)
         return pos, vel
 
-    def energy(y):
+    def energy(y: FloatArray) -> FloatArray:
         pos, vel = barycentric(y)
         kin = 0.5 * np.einsum("i,idm->m", all_m, vel * vel)
         pot = np.zeros(y.shape[1])
-        for i in range(N + 1):
-            for j in range(i + 1, N + 1):
+        for i in range(n + 1):
+            for j in range(i + 1, n + 1):
                 pot -= k2 * all_m[i] * all_m[j] / np.linalg.norm(pos[j] - pos[i], axis=0)
         return kin + pot
 
-    def angular_momentum(y):
+    def angular_momentum(y: FloatArray) -> FloatArray:
         pos, vel = barycentric(y)
         return np.linalg.norm(np.einsum("i,idm->dm", all_m, np.cross(pos, vel, axis=1)), axis=0)
 
     return {"energy": energy, "angular momentum": angular_momentum}
 
 
-def _detest_C():
+def _detest_c() -> list[Problem]:
     probs = []
     n = 10
-    A_c1 = -np.eye(n) + np.eye(n, k=-1)
-    A_c1[-1, -1] = 0.0
+    a_c1 = -np.eye(n) + np.eye(n, k=-1)
+    a_c1[-1, -1] = 0.0
     y0 = np.zeros(n)
     y0[0] = 1.0
     probs.append(Problem(
-        "C1", "Radioactive decay chain (10)", "detest", lambda t, y: A_c1 @ y,
-        lambda: native.LinearSystem(A_c1), y0, (0.0, 20.0), exact=_linear_exact(A_c1, y0),
+        "C1", "Radioactive decay chain (10)", "detest", lambda t, y: a_c1 @ y,
+        lambda: native.LinearSystem(a_c1), y0, (0.0, 20.0), exact=_linear_exact(a_c1, y0),
         y_end_ref=np.array([2.061153622240064e-09, 4.122307244619555e-08, 4.122307244716968e-07,
                             2.748204829855288e-06, 1.374102414941961e-05, 5.496409659803266e-05,
                             1.832136553274552e-04, 5.234675866508716e-04, 1.308668966628220e-03,
@@ -407,15 +414,15 @@ def _detest_C():
         ref_source=DETEST_SOURCE, invariants={"sum y": lambda y: y.sum(axis=0)},
         plot_opts={"logy": True}))
 
-    A_c2 = np.zeros((n, n))
-    A_c2[0, 0] = -1.0
+    a_c2 = np.zeros((n, n))
+    a_c2[0, 0] = -1.0
     for i in range(1, n - 1):
-        A_c2[i, i - 1] = i
-        A_c2[i, i] = -(i + 1)
-    A_c2[n - 1, n - 2] = n - 1
+        a_c2[i, i - 1] = i
+        a_c2[i, i] = -(i + 1)
+    a_c2[n - 1, n - 2] = n - 1
     probs.append(Problem(
-        "C2", "Decay chain, increasing rates (10)", "detest", lambda t, y: A_c2 @ y,
-        lambda: native.LinearSystem(A_c2), y0, (0.0, 20.0), exact=_linear_exact(A_c2, y0),
+        "C2", "Decay chain, increasing rates (10)", "detest", lambda t, y: a_c2 @ y,
+        lambda: native.LinearSystem(a_c2), y0, (0.0, 20.0), exact=_linear_exact(a_c2, y0),
         y_end_ref=np.array([2.061153577984930e-09, 2.061153573736588e-09, 2.061153569488245e-09,
                             2.061153565239902e-09, 2.061153560991560e-09, 2.061153556743217e-09,
                             2.061153552494874e-09, 2.061153548246532e-09, 2.061153543998189e-09,
@@ -423,22 +430,22 @@ def _detest_C():
         ref_source=DETEST_SOURCE, invariants={"sum y": lambda y: y.sum(axis=0)},
         plot_opts={"logy": True}))
 
-    A_c3 = _tridiagonal(10)
+    a_c3 = _tridiagonal(10)
     probs.append(Problem(
-        "C3", "Tridiagonal diffusion (10)", "detest", lambda t, y: A_c3 @ y,
-        lambda: native.LinearSystem(A_c3), y0, (0.0, 20.0), exact=_linear_exact(A_c3, y0),
+        "C3", "Tridiagonal diffusion (10)", "detest", lambda t, y: a_c3 @ y,
+        lambda: native.LinearSystem(a_c3), y0, (0.0, 20.0), exact=_linear_exact(a_c3, y0),
         y_end_ref=np.array([2.948119211022058e-03, 5.635380154844266e-03, 7.829072515926013e-03,
                             9.348257908594937e-03, 1.007943610301970e-02, 9.982674171429909e-03,
                             9.088693332766085e-03, 7.489115195185912e-03, 5.322964130953349e-03,
                             2.762434379029886e-03]),
         ref_source=DETEST_SOURCE, plot="heatmap"))
 
-    A_c4 = _tridiagonal(51)
+    a_c4 = _tridiagonal(51)
     y0_51 = np.zeros(51)
     y0_51[0] = 1.0
     probs.append(Problem(
-        "C4", "Tridiagonal diffusion (51)", "detest", lambda t, y: A_c4 @ y,
-        lambda: native.LinearSystem(A_c4), y0_51, (0.0, 20.0), exact=_linear_exact(A_c4, y0_51),
+        "C4", "Tridiagonal diffusion (51)", "detest", lambda t, y: a_c4 @ y,
+        lambda: native.LinearSystem(a_c4), y0_51, (0.0, 20.0), exact=_linear_exact(a_c4, y0_51),
         y_end_ref=_C4_END, ref_source=DETEST_SOURCE, plot="heatmap"))
 
     probs.append(Problem(
@@ -461,7 +468,7 @@ _D_END = {
 }
 
 
-def _detest_D():
+def _detest_d() -> list[Problem]:
     probs = []
     for k, e in enumerate([0.1, 0.3, 0.5, 0.7, 0.9], start=1):
         probs.append(Problem(
@@ -472,14 +479,14 @@ def _detest_D():
     return probs
 
 
-def _detest_E():
+def _detest_e() -> list[Problem]:
     probs = []
 
-    def e1(t, y):
+    def e1(t: float, y: FloatArray) -> FloatArray:
         x = t + 1.0
         return np.array([y[1], -(y[1] / x + (1.0 - 0.25 / x ** 2) * y[0])])
 
-    def e1_exact(t):
+    def e1_exact(t: FloatArray) -> FloatArray:
         x = np.atleast_1d(t) + 1.0
         c = np.sqrt(2.0 / np.pi)
         return np.vstack([c * np.sin(x) / np.sqrt(x),
@@ -491,7 +498,7 @@ def _detest_E():
         y_end_ref=np.array([1.456723600728308e-01, -9.883500195574063e-02]), ref_source=DETEST_SOURCE,
         plot="phase", plot_pairs=((0, 1),)))
 
-    def e2(t, y):
+    def e2(t: float, y: FloatArray) -> FloatArray:
         return np.array([y[1], (1.0 - y[0] ** 2) * y[1] - y[0]])
 
     probs.append(Problem(
@@ -500,7 +507,7 @@ def _detest_E():
         y_end_ref=np.array([2.008149762174948e00, -4.250887527320057e-02]), ref_source=DETEST_SOURCE,
         plot="phase", plot_pairs=((0, 1),)))
 
-    def e3(t, y):
+    def e3(t: float, y: FloatArray) -> FloatArray:
         return np.array([y[1], y[0] ** 3 / 6.0 - y[0] + 2.0 * np.sin(2.78535 * t)])
 
     probs.append(Problem(
@@ -508,26 +515,25 @@ def _detest_E():
         y_end_ref=np.array([-1.004178858647128e-01, 2.411400132095954e-01]), ref_source=DETEST_SOURCE,
         plot="phase", plot_pairs=((0, 1),)))
 
-    def e4(t, y):
+    def e4(t: float, y: FloatArray) -> FloatArray:
         return np.array([y[1], 0.032 - 0.4 * y[1] ** 2])
 
-    def e4_exact(t):
-        t = np.atleast_1d(t)
+    def e4_exact(t: FloatArray) -> FloatArray:
+        ts = np.atleast_1d(t)
         a, b = 0.032, 0.4
         w = np.sqrt(a * b)
-        return np.vstack([30.0 + np.log(np.cosh(w * t)) / b, np.sqrt(a / b) * np.tanh(w * t)])
+        return np.vstack([30.0 + np.log(np.cosh(w * ts)) / b, np.sqrt(a / b) * np.tanh(w * ts)])
 
     probs.append(Problem(
         "E4", "Falling body with drag", "detest", e4, native.DetestE4, np.array([30.0, 0.0]), (0.0, 20.0),
         exact=e4_exact, y_end_ref=np.array([3.395091444646555e01, 2.767822659672869e-01]),
         ref_source=DETEST_SOURCE))
 
-    def e5(t, y):
+    def e5(t: float, y: FloatArray) -> FloatArray:
         return np.array([y[1], np.sqrt(1.0 + y[1] ** 2) / (25.0 - t)])
 
-    def e5_exact(t):
-        t = np.atleast_1d(t)
-        s = 25.0 - t
+    def e5_exact(t: FloatArray) -> FloatArray:
+        s = 25.0 - np.atleast_1d(t)
         v = 0.5 * (25.0 / s - s / 25.0)
         y = 0.5 * (-25.0 * np.log(s) + s ** 2 / 50.0) - 0.5 * (-25.0 * np.log(25.0) + 12.5)
         return np.vstack([y, v])
@@ -549,18 +555,18 @@ ARENSTORF_Y0 = np.array([0.994, 0.0, 0.0, -2.00158510637908252240537862224])
 ARENSTORF_PERIOD = 17.0652165601579625588917206249
 
 
-def arenstorf_rhs(t, y, mu=ARENSTORF_MU):
+def arenstorf_rhs(t: float, y: FloatArray, mu: float = ARENSTORF_MU) -> FloatArray:
     mu1 = 1.0 - mu
-    D1 = ((y[0] + mu) ** 2 + y[1] ** 2) ** 1.5
-    D2 = ((y[0] - mu1) ** 2 + y[1] ** 2) ** 1.5
+    d1 = ((y[0] + mu) ** 2 + y[1] ** 2) ** 1.5
+    d2 = ((y[0] - mu1) ** 2 + y[1] ** 2) ** 1.5
     return np.array([
         y[2], y[3],
-        y[0] + 2 * y[3] - mu1 * (y[0] + mu) / D1 - mu * (y[0] - mu1) / D2,
-        y[1] - 2 * y[2] - mu1 * y[1] / D1 - mu * y[1] / D2,
+        y[0] + 2 * y[3] - mu1 * (y[0] + mu) / d1 - mu * (y[0] - mu1) / d2,
+        y[1] - 2 * y[2] - mu1 * y[1] / d1 - mu * y[1] / d2,
     ])
 
 
-def jacobi_constant(y, mu=ARENSTORF_MU):
+def jacobi_constant(y: FloatArray, mu: float = ARENSTORF_MU) -> FloatArray:
     mu1 = 1.0 - mu
     r1 = np.hypot(y[0] + mu, y[1])
     r2 = np.hypot(y[0] - mu1, y[1])
@@ -574,7 +580,7 @@ PLEIADES_Y0 = np.concatenate([
 ]).astype(float)
 
 
-def _hairer():
+def _hairer() -> list[Problem]:
     probs = []
     probs.append(Problem(
         "arenstorf", "Arenstorf orbit (restricted 3-body)", "hairer", arenstorf_rhs, native.Arenstorf,
@@ -586,13 +592,13 @@ def _hairer():
     probs.append(Problem(
         "pleiades", "Pleiades (7-body, near collisions)", "hairer",
         nbody_rhs(PLEIADES_MASSES, 1.0, 2),
-        lambda: NBodyGravity(PLEIADES_MASSES, G=1.0, n_dims=2), PLEIADES_Y0.copy(), (0.0, 3.0),
+        lambda: NBodyGravity(PLEIADES_MASSES, g=1.0, n_dims=2), PLEIADES_Y0.copy(), (0.0, 3.0),
         ref_source=HNW_SOURCE + " / Hairer-Wanner II (PLEI)",
         invariants=nbody_invariants(PLEIADES_MASSES, 1.0, 2),
         plot="orbit", plot_pairs=tuple((2 * i, 2 * i + 1) for i in range(7)),
         labels=tuple(f"m={i}" for i in range(1, 8))))
 
-    def brusselator(t, y):
+    def brusselator(t: float, y: FloatArray) -> FloatArray:
         return np.array([1.0 + y[0] ** 2 * y[1] - 4.0 * y[0], 3.0 * y[0] - y[0] ** 2 * y[1]])
 
     probs.append(Problem(
@@ -606,7 +612,7 @@ def _hairer():
 # Long-time / geometric integration
 # =============================================================================
 
-def _long_time():
+def _long_time() -> list[Problem]:
     probs = []
     e = 0.6
     probs.append(Problem(
@@ -626,11 +632,11 @@ def _long_time():
     fe = figure_eight_system()
     probs.append(Problem(
         "figure_eight_long", "Figure-eight choreography, 50 periods", "long_time",
-        nbody_rhs(fe.masses, fe.G, 2), lambda: NBodyGravity(fe.masses, G=fe.G, n_dims=2),
+        nbody_rhs(fe.masses, fe.g, 2), lambda: NBodyGravity(fe.masses, g=fe.g, n_dims=2),
         fe.y0.copy(), (0.0, 50 * fe.period),
         ref_source="Chenciner & Montgomery; periodic, but the published ICs (8 digits) "
                    "close the orbit only to ~2e-6, so the reference is a tight solve",
-        invariants=nbody_invariants(fe.masses, fe.G, 2),
+        invariants=nbody_invariants(fe.masses, fe.g, 2),
         plot="orbit", plot_pairs=((0, 1), (2, 3), (4, 5))))
     probs.append(Problem(
         "arenstorf_long", "Arenstorf orbit, 5 periods", "long_time", arenstorf_rhs, native.Arenstorf,
@@ -650,7 +656,7 @@ def _long_time():
 LINEAR_STIFF_LAMBDA = -1000.0
 
 
-def _stability():
+def _stability() -> list[Problem]:
     probs = []
     lam = LINEAR_STIFF_LAMBDA
     probs.append(Problem(
@@ -662,22 +668,21 @@ def _stability():
         notes="Smooth solution cos t, but step size is capped by the stability "
               "region at |h lambda| ~ 2.5-6."))
 
-    A_osc = np.array([[-1.0, -100.0], [100.0, -1.0]])
+    a_osc = np.array([[-1.0, -100.0], [100.0, -1.0]])
     probs.append(Problem(
-        "damped_oscillator", "Lightly damped fast oscillator", "stability", lambda t, y: A_osc @ y,
-        lambda: native.LinearSystem(A_osc), np.array([1.0, 0.0]), (0.0, 5.0),
-        exact=_linear_exact(A_osc, [1.0, 0.0]), ref_source="linear (exact)",
+        "damped_oscillator", "Lightly damped fast oscillator", "stability", lambda t, y: a_osc @ y,
+        lambda: native.LinearSystem(a_osc), np.array([1.0, 0.0]), (0.0, 5.0),
+        exact=_linear_exact(a_osc, [1.0, 0.0]), ref_source="linear (exact)",
         plot="phase", plot_pairs=((0, 1),)))
 
     for mu in (1.0, 10.0, 100.0, 1000.0):
         probs.append(Problem(
             f"vdp_mu{int(mu)}", f"Van der Pol, mu = {mu:g}", "stability",
-            (lambda m: lambda t, y: np.array([y[1], m * (1.0 - y[0] ** 2) * y[1] - y[0]]))(mu),
-            (lambda m: lambda: native.VanDerPol(m))(mu), np.array([2.0, 0.0]), (0.0, 20.0),
+            _van_der_pol(mu), _native_van_der_pol(mu), np.array([2.0, 0.0]), (0.0, 20.0),
             ref_source=HNW_SOURCE, stiff=mu >= 100, plot="phase", plot_pairs=((0, 1),),
             plot_opts={"symlog_y": mu >= 100}))
 
-    def robertson(t, y):
+    def robertson(t: float, y: FloatArray) -> FloatArray:
         r1 = 0.04 * y[0]
         r2 = 1e4 * y[1] * y[2]
         r3 = 3e7 * y[1] ** 2
@@ -710,9 +715,21 @@ def _stability():
 # Registry
 # =============================================================================
 
-@lru_cache(maxsize=None)
-def all_problems() -> tuple:
-    return tuple(_detest_A() + _detest_B() + _detest_C() + _detest_D() + _detest_E()
+def _van_der_pol(mu: float) -> Rhs:
+    def rhs(t: float, y: FloatArray) -> FloatArray:
+        return np.array([y[1], mu * (1.0 - y[0] ** 2) * y[1] - y[0]])
+    return rhs
+
+
+def _native_van_der_pol(mu: float) -> Callable[[], OdeSystem]:
+    def make() -> OdeSystem:
+        return native.VanDerPol(mu)
+    return make
+
+
+@cache
+def all_problems() -> tuple[Problem, ...]:
+    return tuple(_detest_a() + _detest_b() + _detest_c() + _detest_d() + _detest_e()
                  + _hairer() + _long_time() + _stability())
 
 
@@ -723,11 +740,11 @@ def get(name: str) -> Problem:
     raise KeyError(name)
 
 
-def by_group(group: str) -> tuple:
+def by_group(group: str) -> tuple[Problem, ...]:
     return tuple(p for p in all_problems() if p.group == group)
 
 
-def detest() -> tuple:
+def detest() -> tuple[Problem, ...]:
     return by_group("detest")
 
 
@@ -739,8 +756,8 @@ REFERENCE_RTOL = 1e-13
 REFERENCE_ATOL = 1e-15
 
 
-@lru_cache(maxsize=None)
-def _tight_solution(name: str):
+@cache
+def _tight_solution(name: str) -> SolveResult:
     p = get(name)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True,
                     rtol=REFERENCE_RTOL, atol=REFERENCE_ATOL)
@@ -749,20 +766,23 @@ def _tight_solution(name: str):
     return sol
 
 
-def reference(p: Problem, t) -> np.ndarray:
+def reference(p: Problem, t: float | Sequence[float] | FloatArray) -> FloatArray:
     """Reference solution at times ``t`` (shape (n, m)).
 
     The exact solution if known, otherwise a DOP853 solution at rtol=1e-13.
     The tight solution is cross-checked against SciPy's (independent) Radau in
     ``tests/accuracy``.
     """
-    t = np.atleast_1d(np.asarray(t, dtype=float))
+    ts = np.atleast_1d(np.asarray(t, dtype=float))
     if p.exact is not None:
-        return p.exact(t)
-    return _tight_solution(p.name).sol(t)
+        return p.exact(ts)
+    sol = _tight_solution(p.name).sol
+    if sol is None:
+        raise RuntimeError(f"the reference integration of {p.name} has no dense output")
+    return sol(ts)
 
 
-def reference_end(p: Problem) -> np.ndarray:
+def reference_end(p: Problem) -> FloatArray:
     """Best available value at ``t_span[1]``: exact, then published, then computed."""
     if p.exact is not None:
         return p.exact(np.array([p.t_span[1]]))[:, 0]
@@ -780,7 +800,7 @@ def solution_scale(p: Problem) -> float:
     return float(max(np.max(np.abs(p.y0)), np.max(np.abs(reference_end(p))), 1e-300))
 
 
-def end_error(p: Problem, y_end) -> float:
+def end_error(p: Problem, y_end: npt.ArrayLike) -> float:
     """Max-norm error at ``t_span[1]`` divided by :func:`solution_scale`."""
     ref = reference_end(p)
     return float(np.max(np.abs(np.asarray(y_end) - ref)) / solution_scale(p))

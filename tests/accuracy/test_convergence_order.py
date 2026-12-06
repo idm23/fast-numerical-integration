@@ -11,23 +11,25 @@ import numpy as np
 import pytest
 
 from fast_numerical_integration import integrators
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems.catalog import Problem
 
-ORDERS = {"RK23": 3, "RK45": 5, "DOP853": 8}
+ORDERS: dict[MethodName, int] = {"RK23": 3, "RK45": 5, "DOP853": 8}
 PROBLEMS = ["B5", "A3", "D2", "E1"]
 
 
-def _fixed_step_error(p, method, h, t_end):
+def _fixed_step_error(p: Problem, method: MethodName, h: float, t_end: float) -> float:
+    assert p.exact is not None
     sol = solve_ivp(p.native(), (0.0, t_end), p.y0, method=method, rtol=1e3, atol=1e3,
                     first_step=h, max_step=h)
     assert np.allclose(np.diff(sol.t)[:-1], h)
-    return np.max(np.abs(sol.y[:, -1] - p.exact(np.array([t_end]))[:, 0]))
+    return float(np.max(np.abs(sol.y[:, -1] - p.exact(np.array([t_end]))[:, 0])))
 
 
 @pytest.mark.parametrize("name", PROBLEMS)
 @pytest.mark.parametrize("method", list(ORDERS))
-def test_observed_order(method, name):
+def test_observed_order(method: MethodName, name: str) -> None:
     """Halve h from 1.6 and fit the order over the asymptotic window.
 
     That window is the pairs of refinements whose errors sit between 1e-4
@@ -53,13 +55,14 @@ def test_observed_order(method, name):
 
 
 @pytest.mark.parametrize("method", list(ORDERS))
-def test_dense_output_local_order(method):
+def test_dense_output_local_order(method: MethodName) -> None:
     """One step of size h from the exact state, interpolant checked at the midpoint.
 
     The local interpolation error is O(h^(q+1)) for an interpolant of order q:
     q = 3 (RK23 cubic Hermite), 4 (RK45 quartic), 7 (DOP853).
     """
     p = catalog.get("B5")
+    assert p.exact is not None
     q = {"RK23": 3, "RK45": 4, "DOP853": 7}[method]
     cls = getattr(integrators, method)
     t0 = 0.3

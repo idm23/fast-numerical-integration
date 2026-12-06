@@ -13,17 +13,18 @@ against the literature (2.51 for Bogacki-Shampine, 3.31 for Dormand-Prince).
 
 import numpy as np
 import pytest
-from numpy.polynomial import polynomial as P
+from numpy.polynomial import polynomial
 
 from fast_numerical_integration import tableaus
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import ProtheroRobinson
+from fast_numerical_integration.types import FloatArray
 
-METHODS = ("RK23", "RK45", "DOP853")
+METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
 
-def _tableau(method):
+def _tableau(method: MethodName) -> tuple[FloatArray, FloatArray]:
     if method == "RK23":
         return tableaus.RK23_A, tableaus.RK23_B
     if method == "RK45":
@@ -32,26 +33,26 @@ def _tableau(method):
     return tableaus.DOP853_A[:ns, :ns], tableaus.DOP853_B
 
 
-def stability_polynomial(method):
+def stability_polynomial(method: MethodName) -> FloatArray:
     """Coefficients of R(z) = 1 + z b^T (I - zA)^{-1} 1 for explicit (nilpotent) A."""
-    A, B = _tableau(method)
-    s = len(B)
+    a, b = _tableau(method)
+    s = len(b)
     coeffs = [1.0]
-    Ak = np.eye(s)
+    a_power = np.eye(s)
     for _ in range(s):
-        coeffs.append(B @ Ak @ np.ones(s))
-        Ak = Ak @ A
+        coeffs.append(float(b @ a_power @ np.ones(s)))
+        a_power = a_power @ a
     return np.array(coeffs)
 
 
-def real_stability_boundary(method):
+def real_stability_boundary(method: MethodName) -> float:
     coeffs = stability_polynomial(method)
     xs = np.linspace(1e-3, 12.0, 400001)
-    return xs[np.argmax(np.abs(P.polyval(-xs, coeffs)) > 1.0)]
+    return float(xs[np.argmax(np.abs(polynomial.polyval(-xs, coeffs)) > 1.0)])
 
 
 @pytest.mark.parametrize("method,order", [("RK23", 3), ("RK45", 5), ("DOP853", 8)])
-def test_stability_polynomial_matches_exp_to_order(method, order):
+def test_stability_polynomial_matches_exp_to_order(method: MethodName, order: int) -> None:
     """R(z) agrees with e^z through z^order: the tableau's order conditions."""
     from math import factorial
 
@@ -61,13 +62,13 @@ def test_stability_polynomial_matches_exp_to_order(method, order):
 
 
 @pytest.mark.parametrize("method,literature", [("RK23", 2.51), ("RK45", 3.31)])
-def test_real_stability_boundary_matches_literature(method, literature):
+def test_real_stability_boundary_matches_literature(method: MethodName, literature: float) -> None:
     assert real_stability_boundary(method) == pytest.approx(literature, abs=0.01)
 
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("lam", [-1e2, -1e3, -1e4])
-def test_step_size_rides_the_stability_boundary(method, lam):
+def test_step_size_rides_the_stability_boundary(method: MethodName, lam: float) -> None:
     x_star = real_stability_boundary(method)
     sol = solve_ivp(ProtheroRobinson(lam), (0.0, 10.0), [1.0], method=method, rtol=1e-3, atol=1e-6)
     assert sol.success
@@ -81,7 +82,7 @@ def test_step_size_rides_the_stability_boundary(method, lam):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_work_is_independent_of_tolerance_when_stability_limited(method):
+def test_work_is_independent_of_tolerance_when_stability_limited(method: MethodName) -> None:
     p = catalog.get("linear_stiff")
     nfev = [solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=r, atol=r * 1e-3).nfev
             for r in (1e-2, 1e-4)]
@@ -89,7 +90,7 @@ def test_work_is_independent_of_tolerance_when_stability_limited(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_oscillatory_eigenvalues_stay_stable(method):
+def test_oscillatory_eigenvalues_stay_stable(method: MethodName) -> None:
     """lambda = -1 +/- 100i: imaginary-axis stability; tracks the exact solution."""
     p = catalog.get("damped_oscillator")
     rtol = 1e-6

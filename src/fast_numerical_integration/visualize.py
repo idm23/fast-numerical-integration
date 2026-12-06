@@ -5,17 +5,25 @@ solver so it can plot SciPy solutions today and our own engine's output later.
 """
 
 from pathlib import Path
+from typing import Protocol
 
 import matplotlib.pyplot as plt
 import numpy as np
 
 from fast_numerical_integration.three_body import N_BODIES, N_DIMS
+from fast_numerical_integration.types import FloatArray
+
+
+class Trajectory(Protocol):
+    """A solution with the states over time, ``y`` of shape ``(n, n_steps)``."""
+
+    y: FloatArray
 
 _BODY_COLORS = ("#1f77b4", "#d62728", "#2ca02c")
 
 
 def plot_trajectories(
-    solution,
+    solution: Trajectory,
     out_path: str | Path,
     title: str = "Three-body figure-eight (scipy solve_ivp)",
 ) -> Path:
@@ -37,8 +45,8 @@ def plot_trajectories(
     Path
         The path the figure was written to.
     """
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     # positions: rows 0..5 are (x1,y1, x2,y2, x3,y3) over time.
     positions = np.asarray(solution.y[: N_BODIES * N_DIMS])
@@ -59,6 +67,6 @@ def plot_trajectories(
     ax.grid(True, alpha=0.3)
 
     fig.tight_layout()
-    fig.savefig(out_path, dpi=150)
+    fig.savefig(path, dpi=150)
     plt.close(fig)
-    return out_path
+    return path

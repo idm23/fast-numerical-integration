@@ -14,22 +14,28 @@ overhead, since the RHS cost is then the same as SciPy's.
 new engines can be added to the same table.
 """
 
+import logging
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import fmean, pstdev
-from typing import Callable, Optional, Sequence
+from typing import Protocol
 
 import numpy as np
 from scipy.integrate import solve_ivp
 
 from fast_numerical_integration import integrators
+from fast_numerical_integration.integrators import MethodName
 from fast_numerical_integration.three_body import (
     ThreeBodySystem,
     figure_eight_system,
 )
+from fast_numerical_integration.types import FloatArray
+
+logger = logging.getLogger(__name__)
 
 # SciPy solve_ivp methods to compare by default.
-DEFAULT_METHODS = ("RK23", "RK45", "DOP853")
+DEFAULT_METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
 # Integration engines to compare by default (see :func:`run_benchmarks`).
 DEFAULT_ENGINES = ("scipy", "cython+pyrhs", "cython")
@@ -57,17 +63,25 @@ class BenchmarkResult:
 
 # A solver takes a system and returns a scipy-style result object exposing
 # ``.success``, ``.nfev`` and ``.y`` (state columns, positions above velocities).
-Solver = Callable[[ThreeBodySystem], object]
+class Solution(Protocol):
+    """What the benchmark reads of a solver's result (SciPy's or ours)."""
+
+    success: bool
+    nfev: int
+    y: FloatArray
 
 
-def make_scipy_solver(method: str, *, rtol: float, atol: float) -> Solver:
+Solver = Callable[[ThreeBodySystem], Solution]
+
+
+def make_scipy_solver(method: MethodName, *, rtol: float, atol: float) -> Solver:
     """Build a solver that integrates one period of ``system`` with ``solve_ivp``.
 
     No ``t_eval`` is passed so we measure the raw integration cost rather than the
     overhead of densely sampling the solution.
     """
 
-    def solver(system: ThreeBodySystem):
+    def solver(system: ThreeBodySystem) -> Solution:
         return solve_ivp(
             system.rhs,
             (0.0, system.period),
@@ -81,7 +95,7 @@ def make_scipy_solver(method: str, *, rtol: float, atol: float) -> Solver:
 
 
 def make_cython_solver(
-    method: str, *, rtol: float, atol: float, native_rhs: bool = True
+    method: MethodName, *, rtol: float, atol: float, native_rhs: bool = True
 ) -> Solver:
     """Build a solver that integrates one period with the Cython engine.
 
@@ -90,7 +104,7 @@ def make_cython_solver(
     Python on every evaluation.
     """
 
-    def solver(system: ThreeBodySystem):
+    def solver(system: ThreeBodySystem) -> Solution:
         fun = system.native_rhs() if native_rhs else system.rhs
         return integrators.solve_ivp(
             fun,
@@ -122,17 +136,17 @@ def benchmark_solver(
     if warmup:
         solver(system)  # prime caches / imports; result discarded
 
-    timings_ms = []
+    timings_ms: list[float] = []
     solution = None
     for _ in range(n_repeats):
         start = time.perf_counter()
         solution = solver(system)
         timings_ms.append((time.perf_counter() - start) * 1e3)
 
-    success = bool(getattr(solution, "success", False))
-    nfev = int(getattr(solution, "nfev", 0))
+    success = solution is not None and bool(solution.success)
+    nfev = 0 if solution is None else int(solution.nfev)
 
-    if success:
+    if solution is not None and success:
         y = np.asarray(solution.y)
         energy_drift = abs(system.energy(y[:, -1]) - system.energy(y[:, 0]))
         periodicity_error = float(np.linalg.norm(y[:, -1] - system.y0))
@@ -154,8 +168,8 @@ def benchmark_solver(
 
 
 def run_benchmarks(
-    system: Optional[ThreeBodySystem] = None,
-    methods: Sequence[str] = DEFAULT_METHODS,
+    system: ThreeBodySystem | None = None,
+    methods: Sequence[MethodName] = DEFAULT_METHODS,
     *,
     rtol: float = 1e-10,
     atol: float = 1e-12,
@@ -211,12 +225,13 @@ def format_table(results: Sequence[BenchmarkResult]) -> str:
 
 
 def main() -> int:
-    """Run the default benchmark suite and print a comparison table."""
+    """Run the default benchmark suite and log a comparison table."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     system = figure_eight_system()
-    print(f"Benchmarking '{system.name}' over one period (T={system.period:.4f})")
-    print("rtol=1e-10, atol=1e-12, 7 repeats each\n")
+    logger.info("Benchmarking '%s' over one period (T=%.4f)", system.name, system.period)
+    logger.info("rtol=1e-10, atol=1e-12, 7 repeats each\n")
     results = run_benchmarks(system)
-    print(format_table(results))
+    logger.info("%s", format_table(results))
     return 0
 
 

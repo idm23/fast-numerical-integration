@@ -13,34 +13,44 @@ with the platform's SIMD kernels and C runtime, so its exact counts can move
 in rounding-sensitive regimes (seen on Linux aarch64, macOS and Windows CI).
 """
 
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Never, cast
+
 import numpy as np
 import pytest
 import scipy.integrate as si
 
 from fast_numerical_integration import integrators
+from fast_numerical_integration.events import Event
 from fast_numerical_integration.integrators import (
     ComponentCrossing,
     EventFunction,
+    MethodName,
     OdeSolution,
+    SolveResult,
     solve_ivp,
 )
-from fast_numerical_integration.three_body import figure_eight_system
-from fast_numerical_integration.testing import matched_solve_ivp
+from fast_numerical_integration.testing import ScipyResult, matched_solve_ivp
+from fast_numerical_integration.three_body import ThreeBodySystem, figure_eight_system
+from fast_numerical_integration.types import FloatArray, MethodOptions, Options
 
-METHODS = ("RK23", "RK45", "DOP853")
-TOL = dict(rtol=1e-9, atol=1e-11)
+if TYPE_CHECKING:
+    from fast_numerical_integration.integrators import SolveResultWithEvents
+
+METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
+TOL: Options = {"rtol": 1e-9, "atol": 1e-11}
 
 
 @pytest.fixture(scope="module")
-def system():
+def system() -> ThreeBodySystem:
     return figure_eight_system()
 
 
-def _spans(system):
+def _spans(system: ThreeBodySystem) -> list[tuple[float, float]]:
     return [(0.0, system.period), (system.period, 0.0)]
 
 
-def _close(a, b, atol=1e-10):
+def _close(a: FloatArray | float, b: FloatArray | float, atol: float = 1e-10) -> None:
     np.testing.assert_allclose(a, b, rtol=0, atol=atol)
 
 
@@ -48,7 +58,7 @@ def _close(a, b, atol=1e-10):
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
-def test_t_eval_matches_scipy(system, method, backward):
+def test_t_eval_matches_scipy(system: ThreeBodySystem, method: MethodName, backward: bool) -> None:
     span = _spans(system)[backward]
     t_eval = np.linspace(span[0], span[1], 57)
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, t_eval=t_eval, **TOL)
@@ -60,7 +70,7 @@ def test_t_eval_matches_scipy(system, method, backward):
     assert sol.sol is None and sol.t_events is None and sol.y_events is None
 
 
-def test_t_eval_subset_of_interval(system):
+def test_t_eval_subset_of_interval(system: ThreeBodySystem) -> None:
     t_eval = [1.0, 2.0, 2.5]
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", t_eval=t_eval, **TOL)
     sol = solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", t_eval=t_eval, **TOL)
@@ -68,8 +78,10 @@ def test_t_eval_subset_of_interval(system):
     _close(sol.y, ref.y)
 
 
-def test_t_eval_validation():
-    f = lambda t, y: -y
+def test_t_eval_validation() -> None:
+    def f(t: float, y: FloatArray) -> FloatArray:
+        return -y
+
     with pytest.raises(ValueError, match="1-dimensional"):
         solve_ivp(f, (0, 1), [1.0], t_eval=[[0.5]])
     with pytest.raises(ValueError, match="within `t_span`"):
@@ -84,11 +96,12 @@ def test_t_eval_validation():
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
-def test_dense_output_matches_scipy(system, method, backward):
+def test_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName, backward: bool) -> None:
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, dense_output=True, **TOL)
     sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, dense_output=True, **TOL)
     assert sol.nfev == ref.nfev
+    assert ref.sol is not None
     assert isinstance(sol.sol, OdeSolution)
     assert sol.sol.n_segments == ref.sol.n_segments
     np.testing.assert_allclose(sol.sol.ts, ref.sol.ts, rtol=1e-4, atol=1e-6)
@@ -105,26 +118,28 @@ def test_dense_output_matches_scipy(system, method, backward):
     _close(sol.sol(sol.t), sol.y, atol=1e-12)
 
 
-def test_dense_output_with_t_eval_uses_step_breakpoints(system):
+def test_dense_output_with_t_eval_uses_step_breakpoints(system: ThreeBodySystem) -> None:
     t_eval = np.linspace(0, system.period, 11)
-    kw = dict(method="RK45", t_eval=t_eval, dense_output=True, **TOL)
-    ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, **kw)
-    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, **kw)
+    kw: MethodOptions = {"method": "RK45", **TOL}
+    ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, t_eval=t_eval, dense_output=True, **kw)
+    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, t_eval=t_eval, dense_output=True, **kw)
     assert sol.nfev == ref.nfev
+    assert ref.sol is not None
     assert sol.t.shape == (11,)
     assert sol.sol.n_segments == ref.sol.n_segments
     _close(sol.sol(np.linspace(0, system.period, 99)), ref.sol(np.linspace(0, system.period, 99)), atol=1e-9)
 
 
-def test_dense_output_zero_length_interval():
+def test_dense_output_zero_length_interval() -> None:
     ref = matched_solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True)
     sol = solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True)
+    assert ref.sol is not None
     np.testing.assert_array_equal(sol.t, ref.t)
     np.testing.assert_array_equal(sol.sol(1.0), ref.sol(1.0))
     np.testing.assert_array_equal(sol.sol([1.0, 1.0]), ref.sol([1.0, 1.0]))
 
 
-def test_ode_solution_validation():
+def test_ode_solution_validation() -> None:
     with pytest.raises(ValueError, match="strictly"):
         OdeSolution([0.0, 1.0, 0.5], np.zeros((2, 2 + 1 + 4)), 0, 1, 4)
     with pytest.raises(ValueError, match="don't match"):
@@ -136,29 +151,27 @@ def test_ode_solution_validation():
 
 # --- events --------------------------------------------------------------------
 
-def _crossing_events():
-    def y1(t, y):
+def _crossing_events() -> list[Event[[]]]:
+    def y1(t: float, y: FloatArray) -> float:
         return y[1]
 
-    def x2_up(t, y):
+    def x2(t: float, y: FloatArray) -> float:
         return y[2]
 
-    x2_up.direction = 1
-
-    def vx1_down(t, y):
+    def vx1(t: float, y: FloatArray) -> float:
         return y[6]
 
-    vx1_down.direction = -1
-    return [y1, x2_up, vx1_down]
+    return [Event(y1), Event(x2, direction=1), Event(vx1, direction=-1)]
 
 
-def _native_crossing_events():
+def _native_crossing_events() -> list[ComponentCrossing]:
     return [ComponentCrossing(1), ComponentCrossing(2, direction=1), ComponentCrossing(6, direction=-1)]
 
 
-def _assert_events_match(sol, ref):
+def _assert_events_match(sol: "SolveResultWithEvents", ref: ScipyResult) -> None:
+    assert ref.t_events is not None and ref.y_events is not None
     assert len(sol.t_events) == len(ref.t_events)
-    for te, te_ref, ye, ye_ref in zip(sol.t_events, ref.t_events, sol.y_events, ref.y_events):
+    for te, te_ref, ye, ye_ref in zip(sol.t_events, ref.t_events, sol.y_events, ref.y_events, strict=True):
         assert te.shape == te_ref.shape
         assert ye.shape == ye_ref.shape
         if te.size:
@@ -169,10 +182,10 @@ def _assert_events_match(sol, ref):
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
 @pytest.mark.parametrize("native", [False, True], ids=["pyevent", "native"])
-def test_events_match_scipy(system, method, backward, native):
+def test_events_match_scipy(system: ThreeBodySystem, method: MethodName, backward: bool, native: bool) -> None:
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, events=_crossing_events(), **TOL)
-    events = _native_crossing_events() if native else _crossing_events()
+    events: Sequence[EventFunction | Event[[]]] = _native_crossing_events() if native else _crossing_events()
     sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, events=events, **TOL)
     assert sol.status == ref.status == 0
     assert sol.nfev == ref.nfev
@@ -182,19 +195,21 @@ def test_events_match_scipy(system, method, backward, native):
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("terminal", [True, 2, 3])
-def test_terminal_events_match_scipy(system, method, terminal):
-    def y1(t, y):
+def test_terminal_events_match_scipy(system: ThreeBodySystem, method: MethodName, terminal: bool | int) -> None:
+    def y1(t: float, y: FloatArray) -> float:
         return y[1]
 
-    y1.terminal = terminal
-
-    def x1_half(t, y):
+    def x1_half(t: float, y: FloatArray) -> float:
         return y[0] - 0.5
 
-    kw = dict(method=method, dense_output=True, t_eval=np.linspace(0, system.period, 200), **TOL)
-    ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, events=[y1, x1_half], **kw)
+    t_eval = np.linspace(0, system.period, 200)
+    kw: MethodOptions = {"method": method, **TOL}
+    ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, events=[Event(y1, terminal), x1_half],
+                            dense_output=True, t_eval=t_eval, **kw)
     native = [ComponentCrossing(1, terminal=terminal), ComponentCrossing(0, 0.5)]
-    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, events=native, **kw)
+    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, events=native, dense_output=True,
+                    t_eval=t_eval, **kw)
+    assert ref.sol is not None
 
     assert sol.status == ref.status == 1
     assert sol.message == ref.message == "A termination event occurred."
@@ -207,11 +222,11 @@ def test_terminal_events_match_scipy(system, method, terminal):
     assert sol.sol.n_segments == ref.sol.n_segments
 
 
-def test_terminal_event_final_point_without_t_eval(system):
-    def y1(t, y):
+def test_terminal_event_final_point_without_t_eval(system: ThreeBodySystem) -> None:
+    def y1_fn(t: float, y: FloatArray) -> float:
         return y[1]
 
-    y1.terminal = True
+    y1 = Event(y1_fn, terminal=True)
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", events=y1, **TOL)
     sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, method="DOP853", events=y1, **TOL)
     assert sol.t[-1] == pytest.approx(ref.t[-1], abs=1e-12)
@@ -220,14 +235,13 @@ def test_terminal_event_final_point_without_t_eval(system):
     assert abs(sol.y[1, -1]) < 1e-12
 
 
-def test_falling_ball_hits_ground_analytically():
+def test_falling_ball_hits_ground_analytically() -> None:
     g, h0 = 9.81, 10.0
 
-    def ground(t, y):
+    def height(t: float, y: FloatArray) -> float:
         return y[0]
 
-    ground.terminal = True
-    ground.direction = -1
+    ground = Event(height, terminal=True, direction=-1)
     sol = solve_ivp(lambda t, y: [y[1], -g], (0, 10), [h0, 0.0], method="DOP853",
                     events=ground, rtol=1e-12, atol=1e-12)
     assert sol.status == 1
@@ -236,10 +250,10 @@ def test_falling_ball_hits_ground_analytically():
     assert sol.y_events[0][0, 1] == pytest.approx(-np.sqrt(2 * g * h0), rel=1e-12)
 
 
-def test_events_receive_args():
-    seen = []
+def test_events_receive_args() -> None:
+    seen: list[float] = []
 
-    def ev(t, y, k):
+    def ev(t: float, y: FloatArray, k: float) -> float:
         seen.append(k)
         return y[0] - 0.5
 
@@ -248,39 +262,40 @@ def test_events_receive_args():
     assert sol.t_events[0][0] == pytest.approx(np.log(2) / 1.3, rel=1e-3)
 
 
-def test_no_events_gives_empty_arrays_like_scipy():
-    def never(t, y):
+def test_no_events_gives_empty_arrays_like_scipy() -> None:
+    def never(t: float, y: FloatArray) -> float:
         return 1.0
 
     ref = matched_solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=never)
     sol = solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=never)
+    assert ref.t_events is not None and ref.y_events is not None
     assert sol.t_events[0].shape == ref.t_events[0].shape == (0,)
     assert sol.y_events[0].shape == ref.y_events[0].shape
 
 
-def test_invalid_terminal_rejected():
-    def ev(t, y):
+def test_invalid_terminal_rejected() -> None:
+    def first(t: float, y: FloatArray) -> float:
         return y[0]
 
-    ev.terminal = 1.5
+    ev = Event(first, terminal=cast("int", 1.5))
     with pytest.raises(ValueError, match="terminal"):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=ev)
 
 
-def test_event_errors_propagate():
-    def ev(t, y):
+def test_event_errors_propagate() -> None:
+    def ev(t: float, y: FloatArray) -> Never:
         raise KeyError("event failed")
 
     with pytest.raises(KeyError, match="event failed"):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=ev)
 
 
-def test_base_event_is_abstract():
+def test_base_event_is_abstract() -> None:
     with pytest.raises(NotImplementedError):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=EventFunction())
 
 
-def test_component_crossing_callable_and_bounds():
+def test_component_crossing_callable_and_bounds() -> None:
     ev = ComponentCrossing(1, 2.0)
     assert ev(0.0, np.array([0.0, 5.0])) == 3.0
     with pytest.raises(IndexError):
@@ -289,10 +304,10 @@ def test_component_crossing_callable_and_bounds():
 
 # --- other solve_ivp options ----------------------------------------------------
 
-def test_vectorized_python_rhs(system):
-    calls = []
+def test_vectorized_python_rhs(system: ThreeBodySystem) -> None:
+    calls: list[tuple[int, ...]] = []
 
-    def f(t, y):
+    def f(t: float, y: FloatArray) -> FloatArray:
         calls.append(y.shape)
         return -0.5 * y
 
@@ -305,7 +320,7 @@ def test_vectorized_python_rhs(system):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_per_component_rtol(system, method):
+def test_per_component_rtol(system: ThreeBodySystem, method: MethodName) -> None:
     rtol = np.geomspace(1e-10, 1e-6, 12)
     ref = matched_solve_ivp(system.rhs, (0, system.period), system.y0, method=method, rtol=rtol, atol=1e-12)
     sol = solve_ivp(system.native_rhs(), (0, system.period), system.y0, method=method, rtol=rtol, atol=1e-12)
@@ -313,27 +328,30 @@ def test_per_component_rtol(system, method):
     _close(sol.y[:, -1], ref.y[:, -1], atol=1e-8)
 
 
-def test_default_method_is_rk45_like_scipy(system):
+def test_default_method_is_rk45_like_scipy(system: ThreeBodySystem) -> None:
     ref = matched_solve_ivp(system.rhs, (0, system.period), system.y0)
     sol = solve_ivp(system.native_rhs(), (0, system.period), system.y0)
     assert sol.nfev == ref.nfev
 
 
-def test_method_may_be_a_solver_class(system):
+def test_method_may_be_a_solver_class(system: ThreeBodySystem) -> None:
     a = solve_ivp(system.native_rhs(), (0, 1), system.y0, method=integrators.DOP853)
     b = solve_ivp(system.native_rhs(), (0, 1), system.y0, method="DOP853")
     np.testing.assert_array_equal(a.y, b.y)
 
 
-def test_warnings_like_scipy():
+def test_warnings_like_scipy() -> None:
     with pytest.warns(UserWarning, match="rtol"):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], rtol=1e-20)
     with pytest.warns(UserWarning, match="`jac`"):
-        solve_ivp(lambda t, y: -y, (0, 1), [1.0], jac=None)
+        untyped_solve_ivp = cast("Callable[..., SolveResult]", solve_ivp)   # jac is not in its signature
+        untyped_solve_ivp(lambda t, y: -y, (0, 1), [1.0], jac=None)
 
 
-def test_y0_validation():
-    f = lambda t, y: -y
+def test_y0_validation() -> None:
+    def f(t: float, y: FloatArray) -> FloatArray:
+        return -y
+
     with pytest.raises(ValueError, match="complex"):
         solve_ivp(f, (0, 1), [1.0 + 1j])
     with pytest.raises(ValueError, match="1-dimensional"):
@@ -343,10 +361,10 @@ def test_y0_validation():
     with pytest.raises(ValueError, match="rtol"):
         solve_ivp(f, (0, 1), [1.0, 2.0], rtol=[1e-3, 1e-3, 1e-3])
     with pytest.raises(TypeError, match="args"):
-        solve_ivp(f, (0, 1), [1.0], args=1.0)
+        solve_ivp(f, (0, 1), [1.0], args=cast("Sequence[float]", 1.0))
 
 
-def test_result_supports_dict_and_attribute_access(system):
+def test_result_supports_dict_and_attribute_access(system: ThreeBodySystem) -> None:
     sol = solve_ivp(system.native_rhs(), (0, 1), system.y0)
     assert sol["nfev"] == sol.nfev
     assert set(si.solve_ivp(system.rhs, (0, 1), system.y0).keys()) <= set(sol.keys())
@@ -355,7 +373,7 @@ def test_result_supports_dict_and_attribute_access(system):
 # --- stepper API ----------------------------------------------------------------
 
 @pytest.mark.parametrize("method", METHODS)
-def test_stepper_dense_output_matches_scipy(system, method):
+def test_stepper_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName) -> None:
     ours = getattr(integrators, method)(system.native_rhs(), 0.0, system.y0, system.period, **TOL)
     theirs = getattr(si, method)(system.rhs, 0.0, system.y0, system.period, **TOL)
     assert ours.t_old is None and ours.step_size is None

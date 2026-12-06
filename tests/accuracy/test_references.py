@@ -24,7 +24,7 @@ CHECKS = {
 
 
 @pytest.mark.parametrize("name", list(CHECKS))
-def test_reference_agrees_with_radau(name):
+def test_reference_agrees_with_radau(name: str) -> None:
     p = catalog.get(name)
     t_end = CHECKS[name] or p.t_span[1]
     tq = np.linspace(p.t_span[0], t_end, 41)
@@ -39,7 +39,7 @@ def test_reference_agrees_with_radau(name):
 
 
 @pytest.mark.parametrize("name", ["A5", "B1", "C5", "E3", "pleiades"])
-def test_reference_agrees_with_lsoda(name):
+def test_reference_agrees_with_lsoda(name: str) -> None:
     p = catalog.get(name)
     lsoda = scipy_solve_ivp(p.rhs, p.t_span, p.y0, method="LSODA", rtol=1e-12, atol=1e-14)
     assert lsoda.success
@@ -47,7 +47,7 @@ def test_reference_agrees_with_lsoda(name):
     assert np.max(np.abs(catalog.reference_end(p) - lsoda.y[:, -1])) < 1e-7 * scale
 
 
-def test_exact_solutions_satisfy_their_odes():
+def test_exact_solutions_satisfy_their_odes() -> None:
     """Each closed-form solution has dy/dt = f(t, y) (central differences)."""
     for p in catalog.all_problems():
         if p.exact is None:

@@ -19,17 +19,18 @@ in rounding-sensitive regimes (seen on Linux aarch64, macOS and Windows CI).
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import Quadratic
 from fast_numerical_integration.testing import matched_solve_ivp
+from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
 
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("rtol", [1e-3, 1e-6, 1e-10])
-def test_fails_cleanly_at_the_singularity(method, rtol):
+def test_fails_cleanly_at_the_singularity(method: MethodName, rtol: float) -> None:
     sol = solve_ivp(Quadratic(), (0.0, 2.0), [1.0], method=method, rtol=rtol, atol=rtol * 1e-3)
     assert not sol.success
     assert sol.status == -1
@@ -43,9 +44,9 @@ def test_fails_cleanly_at_the_singularity(method, rtol):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_stops_where_scipy_stops(method):
+def test_stops_where_scipy_stops(method: MethodName) -> None:
     p = catalog.get("blowup")
-    kw = dict(method=method, rtol=1e-8, atol=1e-11)
+    kw: MethodOptions = {"method": method, "rtol": 1e-8, "atol": 1e-11}
     ref = matched_solve_ivp(p.rhs, p.t_span, p.y0, **kw)
     sol = solve_ivp(p.native(), p.t_span, p.y0, **kw)
     assert sol.status == ref.status == -1
@@ -55,7 +56,7 @@ def test_stops_where_scipy_stops(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_terminal_event_catches_the_blowup_first(method):
+def test_terminal_event_catches_the_blowup_first(method: MethodName) -> None:
     """A guard event (y = 1e6) turns the failure into a clean, accurate stop."""
     from fast_numerical_integration.integrators import ComponentCrossing
 

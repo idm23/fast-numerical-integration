@@ -43,10 +43,14 @@ from libc.string cimport memcpy
 
 import operator
 import warnings
+from collections.abc import Callable, Sequence
+from typing import Literal
 
 import numpy as np
+import numpy.typing as npt
 
 from fast_numerical_integration import tableaus
+from fast_numerical_integration.types import FloatArray
 
 cnp.import_array()
 
@@ -3016,9 +3020,18 @@ class OdeResult(dict):
         return list(self.keys())
 
     def __repr__(self):
-        return (f"OdeResult(success={self.success}, status={self.status}, "
+        return (f"{type(self).__name__}(success={self.success}, status={self.status}, "
                 f"nfev={self.nfev}, n_points={np.size(self.t)}, "
                 f"message={self.message!r})")
+
+
+class SolveResult(OdeResult):
+    """The result of :func:`solve_ivp` and :func:`solve_hybrid`: the trajectory."""
+
+
+class IntegrateResult(OdeResult):
+    """The result of :func:`integrate`, :func:`integrate_hybrid` and
+    :func:`integrate_tangent`: the end point."""
 
 
 
@@ -3210,7 +3223,7 @@ cdef object _drive(RungeKutta solver, double t0, object t_eval_obj,
     else:
         sol = None
 
-    out = OdeResult(
+    out = SolveResult(
         t=ts, y=ys, sol=sol, t_events=t_events_out, y_events=y_events_out,
         nfev=s.nfev, njev=0, nlu=0, status=status, message=message,
         success=status >= 0, n_accepted=s.n_accepted, n_rejected=s.n_rejected,
@@ -3536,7 +3549,7 @@ def integrate_hybrid(fun, t_span, y0, events, reset, method="RK45", *, rtol=1e-3
                       n_interior, None, step_to_event)
 
 
-def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e-3,
+def integrate_tangent(fun, t_span, y0, jac, x0=None, method="DOP853", *, rtol=1e-3,
                       atol=1e-6, tangent_rtol=1e-8, tangent_atol=1e-10, max_depth=4,
                       tangent_order=4, sparsity=None, events=None, reset=None,
                       tangent_reset=None,
@@ -3570,7 +3583,7 @@ def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e
     jac : callable or Jacobian
         ``jac(t, y, *args)`` returning ``df/dy`` (``n x n``), or a native
         :class:`Jacobian`.
-    X0 : array_like, shape (n, m), optional
+    x0 : array_like, shape (n, m), optional
         The tangent at ``t0`` (default: the identity).
     sparsity : array_like of bool, shape (n, n), optional
         The pattern of ``J``. A native :class:`Jacobian` then writes only the pattern's
@@ -3590,7 +3603,7 @@ def integrate_tangent(fun, t_span, y0, jac, X0=None, method="DOP853", *, rtol=1e
               if reset is not None else None)
     return _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step, events, args,
                       max_records, release_gil, reset, hybrid, event_detection, n_interior,
-                      {"jac": jac, "X0": X0, "sparsity": sparsity, "reset": tangent_reset,
+                      {"jac": jac, "X0": x0, "sparsity": sparsity, "reset": tangent_reset,
                        "rtol": tangent_rtol, "atol": tangent_atol, "max_depth": max_depth,
                        "order": tangent_order}, step_to_event)
 
@@ -3768,7 +3781,7 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
         t_events = y_events = None
 
     status = stats.status
-    out = OdeResult(
+    out = IntegrateResult(
         t=stats.t_final, y=np.asarray(y_out)[:n].copy(), status=status,
         message=MESSAGES.get(status, MSG_TOO_SMALL_STEP), success=status >= 0,
         nfev=stats.nfev, n_accepted=stats.n_accepted, n_rejected=stats.n_rejected,
@@ -3788,3 +3801,20 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
         out.y_before_resets = np.asarray(rec_y_flat)[:k_rec * n].reshape(k_rec, n)[is_reset].copy()
         out.y_after_resets = np.asarray(rec_y_after)[:k_rec * n].reshape(k_rec, n)[is_reset].copy()
     return out
+
+
+# --- type aliases (described in integrators.pyi) --------------------------------------
+# Module attributes so annotations can import them at run time, not only in stubs.
+
+IntArray = npt.NDArray[np.intp]
+Args = Sequence[object]
+RhsFunction = Callable[..., npt.ArrayLike]
+EventCallable = Callable[..., float]
+Event = EventFunction | EventCallable
+Events = Event | Sequence[Event]
+ResetCallable = Callable[..., npt.ArrayLike | None]
+MethodName = Literal["RK23", "RK45", "DOP853"]
+Method = MethodName | type[RungeKutta]
+EventDetection = Literal["endpoints", "interior"]
+Tolerance = float | npt.ArrayLike
+ResultValue = float | int | bool | str | FloatArray | IntArray | list[FloatArray] | OdeSolution | None

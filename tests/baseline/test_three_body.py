@@ -8,14 +8,16 @@ the SciPy reference on energy conservation and boundedness.
 import numpy as np
 from scipy.integrate import solve_ivp
 
+from fast_numerical_integration.testing import ScipyResult
 from fast_numerical_integration.three_body import (
+    ThreeBodySystem,
     figure_eight_initial_conditions,
     figure_eight_system,
     three_body_rhs,
 )
 
 
-def _solve_one_period():
+def _solve_one_period() -> tuple[ThreeBodySystem, ScipyResult]:
     system = figure_eight_system()
     sol = solve_ivp(
         system.rhs,
@@ -30,7 +32,7 @@ def _solve_one_period():
     return system, sol
 
 
-def test_center_of_mass_starts_at_origin():
+def test_center_of_mass_starts_at_origin() -> None:
     y0, masses, _, _ = figure_eight_initial_conditions()
     positions = y0[:6].reshape(3, 2)
     velocities = y0[6:].reshape(3, 2)
@@ -40,28 +42,28 @@ def test_center_of_mass_starts_at_origin():
     assert np.allclose(com_vel, 0.0, atol=1e-12)
 
 
-def test_energy_conserved_over_one_period():
+def test_energy_conserved_over_one_period() -> None:
     system, sol = _solve_one_period()
     energies = np.array([system.energy(sol.y[:, i]) for i in range(sol.y.shape[1])])
     drift = np.max(np.abs(energies - energies[0]))
     assert drift < 1e-6, f"energy drift too large: {drift:.2e}"
 
 
-def test_trajectories_stay_bounded():
+def test_trajectories_stay_bounded() -> None:
     _, sol = _solve_one_period()
     positions = sol.y[:6]
     assert np.all(np.abs(positions) < 2.0), "figure-eight orbit escaped expected box"
 
 
-def test_figure_eight_is_periodic():
+def test_figure_eight_is_periodic() -> None:
     system, sol = _solve_one_period()
     # After exactly one period the choreography returns near its start.
     assert np.allclose(sol.y[:, -1], system.y0, atol=1e-2)
 
 
-def test_rhs_shape_and_velocity_block():
-    y0, masses, G, _ = figure_eight_initial_conditions()
-    dydt = three_body_rhs(0.0, y0, masses, G)
+def test_rhs_shape_and_velocity_block() -> None:
+    y0, masses, g, _ = figure_eight_initial_conditions()
+    dydt = three_body_rhs(0.0, y0, masses, g)
     assert dydt.shape == y0.shape
     # First half of dy/dt is exactly the velocity block of the state.
     assert np.array_equal(dydt[:6], y0[6:])

@@ -15,46 +15,47 @@ and the invariants are all consistent.
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.types import FloatArray, MethodOptions
 
 N = 5
 
 
-def _barycentric_state(y_helio):
+def _barycentric_state(y_helio: FloatArray) -> FloatArray:
     masses = catalog.C5_MASSES
-    M = catalog.C5_M0 + masses.sum()
+    total_mass = catalog.C5_M0 + masses.sum()
     q = y_helio[: 3 * N].reshape(N, 3)
     v = y_helio[3 * N:].reshape(N, 3)
-    q_sun = -(masses[:, None] * q).sum(axis=0) / M
-    v_sun = -(masses[:, None] * v).sum(axis=0) / M
+    q_sun = -(masses[:, None] * q).sum(axis=0) / total_mass
+    v_sun = -(masses[:, None] * v).sum(axis=0) / total_mass
     pos = np.vstack([q_sun, q + q_sun])
     vel = np.vstack([v_sun, v + v_sun])
     return np.concatenate([pos.ravel(), vel.ravel()])
 
 
-def _heliocentric_positions_from_barycentric(y_bary):
+def _heliocentric_positions_from_barycentric(y_bary: FloatArray) -> FloatArray:
     pos = y_bary[: 3 * (N + 1)].reshape(N + 1, 3, -1)
     return (pos[1:] - pos[:1]).reshape(3 * N, -1)
 
 
 @pytest.mark.parametrize("t_end", [200.0, pytest.param(2000.0, marks=pytest.mark.slow)])
-def test_heliocentric_and_barycentric_formulations_agree(t_end):
+def test_heliocentric_and_barycentric_formulations_agree(t_end: float) -> None:
     p = catalog.get("outer_solar_system")
     tq = np.linspace(0.0, t_end, 21)
-    kw = dict(method="DOP853", rtol=1e-12, atol=1e-14, t_eval=tq)
-    helio = solve_ivp(p.native(), (0.0, t_end), p.y0, **kw)
+    kw: MethodOptions = {"method": "DOP853", "rtol": 1e-12, "atol": 1e-14}
+    helio = solve_ivp(p.native(), (0.0, t_end), p.y0, t_eval=tq, **kw)
     bary_sys = NBodyGravity(np.concatenate([[catalog.C5_M0], catalog.C5_MASSES]),
-                            G=catalog.C5_K2, n_dims=3)
-    bary = solve_ivp(bary_sys, (0.0, t_end), _barycentric_state(p.y0), **kw)
+                            g=catalog.C5_K2, n_dims=3)
+    bary = solve_ivp(bary_sys, (0.0, t_end), _barycentric_state(p.y0), t_eval=tq, **kw)
     q_from_bary = _heliocentric_positions_from_barycentric(bary.y)
     # Positions are O(10-50 AU); agreement to 1e-6 AU after 2e5 days.
     assert np.max(np.abs(helio.y[: 3 * N] - q_from_bary)) < 1e-6
 
 
 @pytest.mark.parametrize("method,rtol", [("DOP853", 1e-10), ("RK45", 1e-8)])
-def test_invariants_conserved(method, rtol):
+def test_invariants_conserved(method: MethodName, rtol: float) -> None:
     p = catalog.get("outer_solar_system")
     t_end = 400.0
     sol = solve_ivp(p.native(), (0.0, t_end), p.y0, method=method, rtol=rtol, atol=rtol * 1e-3,
@@ -66,15 +67,15 @@ def test_invariants_conserved(method, rtol):
 
 
 @pytest.mark.slow
-def test_full_interval_jupiter_saturn_stay_on_orbit():
+def test_full_interval_jupiter_saturn_stay_on_orbit() -> None:
     """2e5 days (~50 Jupiter orbits): orbits stay bounded and invariants hold."""
     p = catalog.get("outer_solar_system")
     sol = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", rtol=1e-10, atol=1e-12,
                     t_eval=np.linspace(*p.t_span, 401))
     r = np.linalg.norm(sol.y[: 3 * N].reshape(N, 3, -1), axis=1)
     # Semi-major axes ~ 5.2 (Jupiter) and 9.5 (Saturn) AU, eccentricities < 0.06.
-    assert 4.9 < r[0].min() and r[0].max() < 5.5
-    assert 9.0 < r[1].min() and r[1].max() < 10.1
+    assert r[0].min() > 4.9 and r[0].max() < 5.5
+    assert r[1].min() > 9.0 and r[1].max() < 10.1
     for name, inv in p.invariants.items():
         vals = inv(sol.y)
         assert np.max(np.abs(vals - vals[0])) / abs(vals[0]) < 1e-7, name

@@ -12,39 +12,52 @@ import threading
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import (ComponentCrossing, ResetMap, ScaleComponent,
-                                                    integrate, integrate_hybrid, solve_hybrid,
-                                                    solve_ivp)
+from fast_numerical_integration.events import Event
+from fast_numerical_integration.integrators import (
+    ComponentCrossing,
+    MethodName,
+    ResetMap,
+    ScaleComponent,
+    integrate,
+    integrate_hybrid,
+    solve_hybrid,
+    solve_ivp,
+)
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.types import FloatArray, MethodOptions
 
 G, H0, E = 9.81, 1.0, 0.8
-METHODS = ("RK23", "RK45", "DOP853")
+METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
 
-def ball():
+def ball() -> native.LinearSystem:
     """y = [height, velocity]: free fall as a native affine system."""
     return native.LinearSystem([[0.0, 1.0], [0.0, 0.0]], [0.0, -G])
 
 
-def ground(direction=-1.0):
+def ground(direction: float = -1.0) -> ComponentCrossing:
     return ComponentCrossing(0, 0.0, terminal=True, direction=direction)
 
 
-def bounce_times(k, e=E, h0=H0):
+def bounce_times(k: int, e: float = E, h0: float = H0) -> FloatArray:
     """First k impact times from rest at h0 with restitution e."""
-    t1 = np.sqrt(2 * h0 / G)
+    t1 = float(np.sqrt(2 * h0 / G))
     v1 = G * t1
     gaps = [2 * v1 * e ** i / G for i in range(1, k)]
     return t1 + np.concatenate([[0.0], np.cumsum(gaps)])
 
 
-def zeno_time(e=E, h0=H0):
-    t1 = np.sqrt(2 * h0 / G)
+def zeno_time(e: float = E, h0: float = H0) -> float:
+    t1 = float(np.sqrt(2 * h0 / G))
     return t1 + 2 * G * t1 * e / (G * (1 - e))
 
 
+def python_bounce(k: int, t: float, y: FloatArray) -> list[float]:
+    return [y[0], -E * y[1]]
+
+
 @pytest.mark.parametrize("method", METHODS)
-def test_bouncing_ball_matches_closed_form(method):
+def test_bouncing_ball_matches_closed_form(method: MethodName) -> None:
     res = solve_hybrid(ball(), (0, 3.0), [H0, 0.0], ground(), ScaleComponent(1, -E),
                        method=method, rtol=1e-10, atol=1e-12)
     assert res.status == 0
@@ -63,8 +76,8 @@ def test_bouncing_ball_matches_closed_form(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_endpoint_driver_is_bit_identical(method):
-    kw = dict(method=method, rtol=1e-8, atol=1e-10)
+def test_endpoint_driver_is_bit_identical(method: MethodName) -> None:
+    kw: MethodOptions = {"method": method, "rtol": 1e-8, "atol": 1e-10}
     a = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     b = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     assert b.gil_released
@@ -76,21 +89,19 @@ def test_endpoint_driver_is_bit_identical(method):
     assert b.n_resets == len(b.t_resets)
 
 
-def test_python_reset_matches_native():
-    kw = dict(method="DOP853", rtol=1e-9, atol=1e-12)
+def test_python_reset_matches_native() -> None:
+    kw: MethodOptions = {"method": "DOP853", "rtol": 1e-9, "atol": 1e-12}
     a = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
-    b = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(),
-                     lambda k, t, y: [y[0], -E * y[1]], **kw)
+    b = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), python_bounce, **kw)
     np.testing.assert_array_equal(a.y, b.y)
     np.testing.assert_array_equal(a.t_resets, b.t_resets)
-    c = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(),
-                         lambda k, t, y: [y[0], -E * y[1]], **kw)
+    c = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), python_bounce, **kw)
     assert not c.gil_released
     np.testing.assert_array_equal(a.y[:, -1], c.y)
 
 
-def test_step_size_is_carried_across_resets():
-    kw = dict(method="DOP853", rtol=1e-10, atol=1e-12)
+def test_step_size_is_carried_across_resets() -> None:
+    kw: MethodOptions = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12}
     keep = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     fresh = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E),
                              reselect_step=True, **kw)
@@ -100,17 +111,17 @@ def test_step_size_is_carried_across_resets():
     assert keep.nfev < fresh.nfev
 
 
-def test_guard_is_masked_after_its_reset():
+def test_guard_is_masked_after_its_reset() -> None:
     """A both-directions guard sits on zero right after the bounce; it must not
     fire again there, so the result equals the one-direction guard's."""
-    kw = dict(method="RK45", rtol=1e-9, atol=1e-12)
+    kw: MethodOptions = {"method": "RK45", "rtol": 1e-9, "atol": 1e-12}
     down = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(-1.0), ScaleComponent(1, -E), **kw)
     both = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(0.0), ScaleComponent(1, -E), **kw)
     np.testing.assert_array_equal(down.t_resets, both.t_resets)
     np.testing.assert_array_equal(down.y, both.y)
 
 
-def test_zeno_and_reset_limit():
+def test_zeno_and_reset_limit() -> None:
     tz = zeno_time(e=0.5)
     res = integrate_hybrid(ball(), (0, 10.0), [H0, 0.0], ground(), ScaleComponent(1, -0.5),
                            method="DOP853", rtol=1e-10, atol=1e-12, min_dwell=1e-6,
@@ -132,10 +143,12 @@ def test_zeno_and_reset_limit():
     assert res.status == -2 and res.n_resets == 0
 
 
-def test_reset_can_stop():
-    def stop_on_third(k, t, y, counter=[0]):
-        counter[0] += 1
-        return None if counter[0] == 3 else [y[0], -E * y[1]]
+def test_reset_can_stop() -> None:
+    calls: list[int] = []
+
+    def stop_on_third(k: int, t: float, y: FloatArray) -> list[float] | None:
+        calls.append(k)
+        return None if len(calls) == 3 else [y[0], -E * y[1]]
 
     res = solve_hybrid(ball(), (0, 10.0), [H0, 0.0], ground(), stop_on_third,
                        method="DOP853", rtol=1e-10, atol=1e-12)
@@ -147,25 +160,24 @@ def test_reset_can_stop():
 class Thermostat:
     """x' = -x + 2 * heating; on above 1.5 -> off, off below 0.5 -> on."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.heating = 1
 
-    def rhs(self, t, y):
+    def rhs(self, t: float, y: FloatArray) -> list[float]:
         return [-y[0] + 2.0 * self.heating]
 
-    def guard(self, t, y):
+    def guard(self, t: float, y: FloatArray) -> float:
         return y[0] - (1.5 if self.heating else 0.5)
 
-    def reset(self, k, t, y):
+    def reset(self, k: int, t: float, y: FloatArray) -> FloatArray:
         self.heating = 1 - self.heating
         return y
 
 
 @pytest.mark.parametrize("method", METHODS)
-def test_modes_with_a_mode_dependent_guard(method):
+def test_modes_with_a_mode_dependent_guard(method: MethodName) -> None:
     th = Thermostat()
-    guard = th.guard
-    guard.__func__.terminal = True
+    guard = Event(th.guard, terminal=True)
     res = solve_hybrid(th.rhs, (0, 10.0), [0.5], guard, th.reset, method=method,
                        rtol=1e-11, atol=1e-12, dense_output=True)
     # Each half-cycle (heating 0.5 -> 1.5, cooling 1.5 -> 0.5) takes ln 3.
@@ -183,7 +195,7 @@ def test_modes_with_a_mode_dependent_guard(method):
     np.testing.assert_allclose(res.sol(ts)[0], exact, rtol=1e-7)
 
 
-def test_t_eval_and_non_terminal_events():
+def test_t_eval_and_non_terminal_events() -> None:
     t_eval = np.linspace(0, 2.5, 26)
     apex = ComponentCrossing(1, 0.0, direction=-1)       # velocity + -> -: recorded only
     res = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], [ground(), apex], ScaleComponent(1, -E),
@@ -197,7 +209,7 @@ def test_t_eval_and_non_terminal_events():
     np.testing.assert_allclose(res.t_events[1][1:len(impacts)],
                                (impacts[:-1] + impacts[1:]) / 2, rtol=1e-9)
 
-    def exact_height(t):
+    def exact_height(t: float) -> float:
         t1 = impacts[0]
         if t <= t1:
             return H0 - G * t ** 2 / 2
@@ -209,20 +221,20 @@ def test_t_eval_and_non_terminal_events():
     np.testing.assert_allclose(res.y[0], [exact_height(t) for t in t_eval], atol=1e-9)
 
 
-def test_dense_output_across_resets():
+def test_dense_output_across_resets() -> None:
     res = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E),
                        method="DOP853", rtol=1e-11, atol=1e-12, dense_output=True)
     sol = res.sol
-    for tr, before, after in zip(res.t_resets, res.y_before_resets, res.y_after_resets):
+    for tr, before, after in zip(res.t_resets, res.y_before_resets, res.y_after_resets, strict=True):
         np.testing.assert_array_equal(sol(tr), before)        # at a reset: the state before
         assert sol(tr + 1e-9)[1] > 0                           # just after: moving up again
         np.testing.assert_allclose(sol(tr + 1e-9), after, atol=1e-7)
 
 
-def test_without_resets_matches_solve_ivp():
+def test_without_resets_matches_solve_ivp() -> None:
     """No terminal events: the hybrid drivers reduce to the plain ones."""
     apex = ComponentCrossing(1, 0.0)
-    kw = dict(method="DOP853", rtol=1e-8, atol=1e-10)
+    kw: MethodOptions = {"method": "DOP853", "rtol": 1e-8, "atol": 1e-10}
     a = solve_ivp(ball(), (0, 0.4), [H0, 0.0], events=apex, **kw)
     b = solve_hybrid(ball(), (0, 0.4), [H0, 0.0], apex, ScaleComponent(1, -E), **kw)
     c = integrate(ball(), (0, 0.4), [H0, 0.0], events=apex, **kw)
@@ -232,15 +244,15 @@ def test_without_resets_matches_solve_ivp():
     assert len(b.t_resets) == 0
 
 
-def test_no_reset_map_stops_like_solve_ivp():
-    kw = dict(method="RK45", rtol=1e-8, atol=1e-10)
+def test_no_reset_map_stops_like_solve_ivp() -> None:
+    kw: MethodOptions = {"method": "RK45", "rtol": 1e-8, "atol": 1e-10}
     a = solve_ivp(ball(), (0, 2.0), [H0, 0.0], events=ground(), **kw)
     b = solve_hybrid(ball(), (0, 2.0), [H0, 0.0], ground(), None, **kw)
     assert a.status == b.status == 1
     np.testing.assert_array_equal(a.y, b.y)
 
 
-def test_backward_in_time():
+def test_backward_in_time() -> None:
     """Integrating back from a point after the second impact recovers it."""
     fwd = solve_hybrid(ball(), (0, 1.5), [H0, 0.0], ground(), ScaleComponent(1, -E),
                        method="DOP853", rtol=1e-12, atol=1e-13)
@@ -251,10 +263,10 @@ def test_backward_in_time():
     np.testing.assert_allclose(back.y[:, -1], [H0, 0.0], atol=1e-8)
 
 
-def test_runs_in_parallel_threads():
+def test_runs_in_parallel_threads() -> None:
     out = {}
 
-    def work(i):
+    def work(i: int) -> None:
         out[i] = integrate_hybrid(ball(), (0, 2.5), [H0 + 0.1 * i, 0.0], ground(),
                                   ScaleComponent(1, -E), method="DOP853", rtol=1e-10,
                                   atol=1e-12)
@@ -270,7 +282,7 @@ def test_runs_in_parallel_threads():
                                    rtol=1e-9)
 
 
-def test_validation():
+def test_validation() -> None:
     with pytest.raises(IndexError):
         solve_hybrid(ball(), (0, 1.0), [H0, 0.0], ground(), ScaleComponent(5, -E))
     with pytest.raises(ValueError, match="min_dwell"):
