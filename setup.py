@@ -31,38 +31,40 @@ MSVC_FLAGS = ["/O2", "/fp:precise"]
 class BuildExt(build_ext):
     """Pick optimisation / floating-point flags for the compiler in use."""
 
-    def build_extensions(self):
+    def build_extensions(self) -> None:
         flags = MSVC_FLAGS if self.compiler.compiler_type == "msvc" else UNIX_FLAGS
         for ext in self.extensions:
             ext.extra_compile_args = list(flags)
         super().build_extensions()
 
 
-common = dict(
-    include_dirs=[np.get_include()],
-    define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
-)
+INCLUDE_DIRS = [np.get_include()]
+DEFINE_MACROS: list[tuple[str, str | None]] = [("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")]
 
 extensions = [
     Extension(
         "fast_numerical_integration.integrators",
         ["src/fast_numerical_integration/integrators.pyx"],
-        **common,
+        include_dirs=INCLUDE_DIRS,
+        define_macros=DEFINE_MACROS,
     ),
     Extension(
         "fast_numerical_integration.nbody",
         ["src/fast_numerical_integration/nbody.pyx"],
-        **common,
+        include_dirs=INCLUDE_DIRS,
+        define_macros=DEFINE_MACROS,
     ),
     Extension(
         "fast_numerical_integration.batch",
         ["src/fast_numerical_integration/batch.pyx"],
-        **common,
+        include_dirs=INCLUDE_DIRS,
+        define_macros=DEFINE_MACROS,
     ),
     Extension(
         "fast_numerical_integration.problems.native",
         ["src/fast_numerical_integration/problems/native.pyx"],
-        **common,
+        include_dirs=INCLUDE_DIRS,
+        define_macros=DEFINE_MACROS,
     ),
 ]
 
@@ -73,10 +75,11 @@ setup(
         include_path=["src"],
     ),
     cmdclass={"build_ext": BuildExt},
-    # .pxd files ship in the wheel so downstream packages can cimport the C API.
+    # .pxd files ship in the wheel so downstream packages can cimport the C API; the
+    # stubs (.pyi) and py.typed give type checkers the compiled modules' types.
     package_data={
-        "fast_numerical_integration": ["*.pxd", "*.pyx"],
-        "fast_numerical_integration.problems": ["*.pyx"],
+        "fast_numerical_integration": ["*.pxd", "*.pyx", "*.pyi", "py.typed"],
+        "fast_numerical_integration.problems": ["*.pyx", "*.pyi"],
     },
     exclude_package_data={"": ["*.c"]},
 )

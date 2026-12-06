@@ -51,8 +51,8 @@ cdef class LinearSystem(OdeSystem):
     cdef double[::1] b
     cdef _linear_ctx data
 
-    def __init__(self, A, b=None):
-        A = np.array(A, dtype=np.float64, copy=True)
+    def __init__(self, a, b=None):
+        A = np.array(a, dtype=np.float64, copy=True)
         if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] == 0:
             raise ValueError("A must be square and non-empty")
         self.A = A
@@ -81,8 +81,8 @@ cdef class LinearJacobian(Jacobian):
     cdef double[:, ::1] A
     cdef _linear_ctx data
 
-    def __init__(self, A):
-        A = np.array(A, dtype=np.float64, copy=True)
+    def __init__(self, a):
+        A = np.array(a, dtype=np.float64, copy=True)
         if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] == 0:
             raise ValueError("A must be square and non-empty")
         self.A = A
@@ -462,9 +462,9 @@ cdef class Arenstorf(OdeSystem):
 cdef class Brusselator(OdeSystem):
     """``y1' = A + y1^2 y2 - (B + 1) y1``, ``y2' = B y1 - y1^2 y2``. Parameters: ``A``, ``B``."""
 
-    def __init__(self, double A=1.0, double B=3.0):
+    def __init__(self, double a=1.0, double b=3.0):
         self.n_states = 2
-        self._init_params([A, B], ("A", "B"))
+        self._init_params([a, b], ("A", "B"))
         _bind(self, _brusselator_fn, self._params_ptr())
 
 

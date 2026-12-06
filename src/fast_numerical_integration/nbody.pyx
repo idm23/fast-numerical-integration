@@ -73,12 +73,12 @@ cdef class NBodyGravity(OdeSystem):
 
     cdef _nbody_ctx data
 
-    def __init__(self, masses, double G=1.0, Py_ssize_t n_dims=2, double softening2=0.0):
+    def __init__(self, masses, double g=1.0, Py_ssize_t n_dims=2, double softening2=0.0):
         masses = np.ascontiguousarray(masses, dtype=np.float64).reshape(-1)
         if not 1 <= n_dims <= MAX_DIMS:
             raise ValueError(f"NBodyGravity supports 1 to {MAX_DIMS} dimensions")
         N = masses.shape[0]
-        self._init_params(np.concatenate([[G], masses]),
+        self._init_params(np.concatenate([[g], masses]),
                           ("G",) + tuple(f"m{i + 1}" for i in range(N)))
         self.data.n_bodies = N
         self.data.n_dims = n_dims
@@ -101,7 +101,7 @@ cdef class NBodyGravity(OdeSystem):
         return self.data.softening2
 
     @property
-    def G(self):
+    def g(self):
         return self._params[0]
 
     @property
