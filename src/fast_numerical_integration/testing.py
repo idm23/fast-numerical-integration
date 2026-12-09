@@ -19,7 +19,7 @@ default x86-64 build flags).
 
 import contextlib
 from collections.abc import Callable, Iterator, Sequence
-from typing import Protocol, TypedDict, Unpack
+from typing import Protocol, TypeAlias, TypedDict, Unpack, overload
 from unittest.mock import patch
 
 import numpy as np
@@ -28,6 +28,18 @@ import scipy.integrate._ivp.common as scipy_common
 import scipy.integrate._ivp.rk as scipy_rk
 from scipy.integrate import solve_ivp as scipy_solve_ivp
 
+from fast_numerical_integration.results import (
+    DenseSolveResult,
+    DenseSolveSuccess,
+    IntegrateFailure,
+    IntegrateResult,
+    IntegrateSuccess,
+    SolveFailure,
+    SolveResult,
+    SolveSuccess,
+    TangentResult,
+    TangentSuccess,
+)
 from fast_numerical_integration.types import FloatArray, Rhs
 
 
@@ -92,13 +104,17 @@ def scipy_with_our_summation_order() -> Iterator[None]:
         yield
 
 
-class ScipyDenseOutput(Protocol):
-    """The parts of SciPy's ``OdeSolution`` the parity tests compare."""
+class DenseOutput(Protocol):
+    """A dense-output interpolant, SciPy's or ours: what the parity tests compare."""
 
-    n_segments: int
-    ts: FloatArray
-    t_min: float
-    t_max: float
+    @property
+    def n_segments(self) -> int: ...
+    @property
+    def ts(self) -> FloatArray: ...
+    @property
+    def t_min(self) -> float: ...
+    @property
+    def t_max(self) -> float: ...
 
     def __call__(self, t: npt.ArrayLike) -> FloatArray: ...
 
@@ -114,7 +130,58 @@ class ScipyResult(Protocol):
     y: FloatArray
     t_events: list[FloatArray] | None
     y_events: list[FloatArray] | None
-    sol: ScipyDenseOutput | None
+    sol: DenseOutput | None
+
+
+#: A result of either library: ours (typed), or SciPy's ``OdeResult`` (a dict).
+AnyResult: TypeAlias = SolveResult | IntegrateResult | ScipyResult
+
+
+@overload
+def expect_success(result: DenseSolveResult) -> DenseSolveSuccess: ...
+@overload
+def expect_success(result: SolveResult) -> SolveSuccess: ...
+@overload
+def expect_success(result: TangentResult) -> TangentSuccess: ...
+@overload
+def expect_success(result: IntegrateResult) -> IntegrateSuccess: ...
+def expect_success(result: SolveResult | IntegrateResult) -> SolveSuccess | IntegrateSuccess:
+    """``result``'s success; an ``AssertionError`` with the failure's message if it failed."""
+    if isinstance(result, SolveFailure | IntegrateFailure):
+        raise AssertionError(f"the integration failed: {result.message}")
+    return result
+
+
+def scipy_status(result: AnyResult) -> int:
+    """SciPy's ``status`` code of ``result``: 0 at the end, 1 at a terminal event, negative on failure."""
+    if isinstance(result, SolveSuccess | IntegrateSuccess):
+        return int(result.stop)
+    if isinstance(result, SolveFailure | IntegrateFailure):
+        return int(result.reason)
+    return result.status
+
+
+def event_times(result: AnyResult) -> list[FloatArray]:
+    """The located events' times, one array per event function (none without events)."""
+    if isinstance(result, SolveSuccess | SolveFailure | IntegrateSuccess | IntegrateFailure):
+        return [log.t for log in result.events]
+    return [] if result.t_events is None else list(result.t_events)
+
+
+def event_states(result: AnyResult) -> list[FloatArray]:
+    """The states at the located events, one array per event function (none without events)."""
+    if isinstance(result, SolveSuccess | SolveFailure | IntegrateSuccess | IntegrateFailure):
+        return [log.y for log in result.events]
+    return [] if result.y_events is None else list(result.y_events)
+
+
+def dense_output(result: SolveResult | ScipyResult) -> DenseOutput | None:
+    """The interpolant of ``result``, if it was asked for and the solve succeeded."""
+    if isinstance(result, DenseSolveSuccess):
+        return result.sol
+    if isinstance(result, SolveSuccess | SolveFailure):
+        return None
+    return result.sol
 
 
 class ScipyOptions(TypedDict, total=False):
