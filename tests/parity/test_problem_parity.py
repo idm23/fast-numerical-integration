@@ -32,7 +32,7 @@ from scipy.integrate import solve_ivp as scipy_solve_ivp
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.catalog import Problem
-from fast_numerical_integration.testing import scipy_with_our_summation_order
+from fast_numerical_integration.testing import scipy_status, scipy_with_our_summation_order
 from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
@@ -59,7 +59,7 @@ def test_bit_identical_to_scipy_with_matched_summation_order(problem: Problem, m
         with scipy_with_our_summation_order():
             ref = scipy_solve_ivp(nat, problem.t_span, problem.y0, **kw)
         sol = solve_ivp(nat, problem.t_span, problem.y0, **kw)
-        assert sol.status == ref.status
+        assert scipy_status(sol) == ref.status
         assert sol.nfev == ref.nfev
         np.testing.assert_array_equal(sol.t, ref.t)
         np.testing.assert_array_equal(sol.y, ref.y)
@@ -75,7 +75,7 @@ def test_matches_stock_scipy(problem: Problem, method: MethodName) -> None:
             warnings.simplefilter("ignore", RuntimeWarning)
             ref = scipy_solve_ivp(problem.rhs, problem.t_span, problem.y0, **kw)
         sol = solve_ivp(problem.native(), problem.t_span, problem.y0, **kw)
-        assert sol.status == ref.status
+        assert scipy_status(sol) == ref.status
 
         # Close, not exact: see the module docstring. Exact agreement is the
         # job of test_bit_identical_to_scipy_with_matched_summation_order.

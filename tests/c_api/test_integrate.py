@@ -14,8 +14,10 @@ import numpy as np
 import pytest
 
 from fast_numerical_integration.batch import integrate_batch
-from fast_numerical_integration.integrators import ComponentCrossing, IntegrateResult, MethodName, integrate, solve_ivp
+from fast_numerical_integration.integrators import ComponentCrossing, MethodName, integrate, solve_ivp
 from fast_numerical_integration.problems import catalog, events, native
+from fast_numerical_integration.results import IntegrateResult
+from fast_numerical_integration.testing import event_states, event_times, expect_success, scipy_status
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
@@ -44,7 +46,7 @@ def test_integrate_matches_solve_ivp_bit_for_bit(name: str, method: MethodName, 
     ref = solve_ivp(p.native(), span, y0, **kw)
     res = integrate(p.native(), span, y0, **kw)
     assert res.gil_released
-    assert res.status == ref.status == 0
+    assert scipy_status(res) == scipy_status(ref) == 0
     assert res.nfev == ref.nfev
     assert res.n_accepted == ref.n_accepted and res.n_rejected == ref.n_rejected
     assert res.t == ref.t[-1]
@@ -58,8 +60,8 @@ def test_integrate_events_match_solve_ivp(method: MethodName) -> None:
     ref = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
     res = integrate(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
     assert res.gil_released
-    assert res.n_event_records == sum(t.size for t in ref.t_events)
-    for a, b, ya, yb in zip(res.t_events, ref.t_events, res.y_events, ref.y_events, strict=True):
+    assert res.n_event_records == sum(t.size for t in event_times(ref))
+    for a, b, ya, yb in zip(event_times(res), event_times(ref), event_states(res), event_states(ref), strict=True):
         np.testing.assert_array_equal(a, b)
         np.testing.assert_array_equal(ya, yb)
     np.testing.assert_array_equal(res.y, ref.y[:, -1])
@@ -72,7 +74,7 @@ def test_integrate_terminal_event_endpoint(method: MethodName) -> None:
     kw: MethodOptions = {"method": method, "rtol": 1e-10, "atol": 1e-13}
     ref = solve_ivp(p.native(), p.t_span, p.y0, events=stop, **kw)
     res = integrate(p.native(), p.t_span, p.y0, events=stop, **kw)
-    assert res.status == ref.status == 1
+    assert scipy_status(res) == scipy_status(ref) == 1
     assert res.t == ref.t[-1] == pytest.approx(3 * np.pi, abs=1e-7)
     np.testing.assert_array_equal(res.y, ref.y[:, -1])
     assert res.nfev == ref.nfev
@@ -88,7 +90,7 @@ def test_integrate_with_python_callables_keeps_the_gil() -> None:
     ref = solve_ivp(p.rhs, p.t_span, p.y0, method="RK45", events=ev, rtol=1e-8, atol=1e-10)
     assert not res.gil_released
     np.testing.assert_array_equal(res.y, ref.y[:, -1])
-    np.testing.assert_array_equal(res.t_events[0], ref.t_events[0])
+    np.testing.assert_array_equal(res.events[0].t, ref.events[0].t)
     with pytest.raises(TypeError, match="release_gil"):
         integrate(p.rhs, p.t_span, p.y0, release_gil=True)
     # A native system with a Python event also can't release the GIL.
@@ -115,8 +117,8 @@ def test_integrate_record_capacity() -> None:
     res = integrate(lin, (0.0, 20 * np.pi + 1.0), [0.0, 1.0], method="DOP853", rtol=1e-10,
                     atol=1e-12, events=ComponentCrossing(0), max_records=5)
     assert res.n_event_records == 21          # every zero of sin t, k*pi for k = 0..20, is counted...
-    assert res.t_events[0].size == 5          # ...but only max_records are stored
-    np.testing.assert_allclose(res.t_events[0], np.pi * np.arange(5), atol=1e-8)
+    assert res.events[0].t.size == 5          # ...but only max_records are stored
+    np.testing.assert_allclose(res.events[0].t, np.pi * np.arange(5), atol=1e-8)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -130,9 +132,9 @@ def test_unstable_reverse_time_runs_match(method: MethodName) -> None:
     span = (p.t_span[1], p.t_span[0])
     ref = solve_ivp(p.native(), span, y_end, **kw)
     res = integrate(p.native(), span, y_end, **kw)
-    assert res.status == ref.status
+    assert scipy_status(res) == scipy_status(ref)
     if method == "DOP853":
-        assert res.status == -1
+        assert scipy_status(res) == -1
     assert res.message == ref.message
     assert res.nfev == ref.nfev
     assert res.t == ref.t[-1]
@@ -141,7 +143,7 @@ def test_unstable_reverse_time_runs_match(method: MethodName) -> None:
 
 def test_integrate_blowup_reports_failure() -> None:
     res = integrate(native.Quadratic(), (0.0, 2.0), [1.0], method="DOP853", rtol=1e-8, atol=1e-11)
-    assert res.status == -1 and not res.success
+    assert scipy_status(res) == -1 and scipy_status(res) < 0
     assert "step size" in res.message
     assert abs(res.t - 1.0) < 1e-6
 
@@ -190,10 +192,10 @@ def test_batch_matches_individual_solves(method: MethodName) -> None:
     out = integrate_batch(p.native(), 0.0, t1, y0, method=method, rtol=1e-9, atol=1e-12)
     for k in range(12):
         ref = solve_ivp(p.native(), (0.0, t1[k]), y0[k], method=method, rtol=1e-9, atol=1e-12)
-        np.testing.assert_array_equal(out["y"][k], ref.y[:, -1])
-        assert out["nfev"][k] == ref.nfev
-        assert out["t"][k] == t1[k]
-    assert np.all(out["status"] == 0)
+        np.testing.assert_array_equal(out.y[k], ref.y[:, -1])
+        assert out.nfev[k] == ref.nfev
+        assert out.t[k] == t1[k]
+    assert np.all(out.status == 0)
 
 
 def test_batch_multiple_shooting_segments_chain() -> None:
@@ -201,10 +203,11 @@ def test_batch_multiple_shooting_segments_chain() -> None:
     p = catalog.get("arenstorf")
     nodes = np.linspace(*p.t_span, 9)
     rtol, atol = 1e-12, 1e-14
-    full = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True, rtol=rtol, atol=atol)
+    full = expect_success(solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True,
+                                    rtol=rtol, atol=atol))
     y0 = full.sol(nodes[:-1]).T
     out = integrate_batch(p.native(), nodes[:-1], nodes[1:], y0, n_threads=4, rtol=rtol, atol=atol)
-    defects = out["y"] - full.sol(nodes[1:]).T
+    defects = out.y - full.sol(nodes[1:]).T
     assert np.max(np.abs(defects)) < 1e-9
 
 
@@ -214,8 +217,8 @@ def test_batch_threads_agree_with_serial() -> None:
     y0 = p.y0 * (1 + 1e-4 * rng.standard_normal((40, 30)))
     a = integrate_batch(p.native(), 0.0, 20.0, y0, rtol=1e-8, atol=1e-11, n_threads=1)
     b = integrate_batch(p.native(), 0.0, 20.0, y0, rtol=1e-8, atol=1e-11, n_threads=6)
-    np.testing.assert_array_equal(a["y"], b["y"])
-    np.testing.assert_array_equal(a["nfev"], b["nfev"])
+    np.testing.assert_array_equal(a.y, b.y)
+    np.testing.assert_array_equal(a.nfev, b.nfev)
 
 
 def test_batch_requires_native_system() -> None:

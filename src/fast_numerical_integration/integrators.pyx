@@ -43,6 +43,7 @@ from libc.string cimport memcpy
 
 import operator
 import warnings
+from dataclasses import dataclass
 from collections.abc import Callable, Sequence
 from typing import Literal
 
@@ -50,6 +51,18 @@ import numpy as np
 import numpy.typing as npt
 
 from fast_numerical_integration import tableaus
+from fast_numerical_integration.results import (
+    DenseSolveSuccess,
+    EventLog,
+    FailureReason,
+    IntegrateFailure,
+    IntegrateSuccess,
+    Resets,
+    SolveFailure,
+    SolveSuccess,
+    Stop,
+    TangentSuccess,
+)
 from fast_numerical_integration.types import FloatArray
 
 cnp.import_array()
@@ -64,13 +77,7 @@ cdef int BRENTQ_MAXITER = 100
 
 _STATUS_NAMES = {FNI_RUNNING: "running", FNI_FINISHED: "finished", FNI_FAILED: "failed"}
 
-MESSAGES = {
-    0: "The solver successfully reached the end of the integration interval.",
-    1: "A termination event occurred.",
-    -2: "Reset limit reached: more than `max_resets` resets.",
-    -3: "Zeno behaviour: two resets closer together than `min_dwell`.",
-}
-MSG_TOO_SMALL_STEP = "Required step size is less than spacing between numbers."
+MSG_TOO_SMALL_STEP = FailureReason.STEP_TOO_SMALL.message
 
 METHOD_IDS = {"RK23": FNI_RK23, "RK45": FNI_RK45, "DOP853": FNI_DOP853}
 
@@ -3001,46 +3008,12 @@ cdef class _EventArray:
 # Driver
 # =============================================================================
 
-class OdeResult(dict):
-    """Integration result: scipy's ``OdeResult`` fields, with attribute access.
-
-    Adds ``n_accepted`` / ``n_rejected`` step statistics.
-    """
-
-    def __getattr__(self, name):
-        try:
-            return self[name]
-        except KeyError as e:
-            raise AttributeError(name) from e
-
-    __setattr__ = dict.__setitem__
-    __delattr__ = dict.__delitem__
-
-    def __dir__(self):
-        return list(self.keys())
-
-    def __repr__(self):
-        return (f"{type(self).__name__}(success={self.success}, status={self.status}, "
-                f"nfev={self.nfev}, n_points={np.size(self.t)}, "
-                f"message={self.message!r})")
-
-
-class SolveResult(OdeResult):
-    """The result of :func:`solve_ivp` and :func:`solve_hybrid`: the trajectory."""
-
-
-class IntegrateResult(OdeResult):
-    """The result of :func:`integrate`, :func:`integrate_hybrid` and
-    :func:`integrate_tangent`: the end point."""
-
-
-
 cdef object _drive(RungeKutta solver, double t0, object t_eval_obj,
                    Py_ssize_t t_eval_i, bint dense_output, _EventArray events,
                    ResetMap reset=None, object hybrid=None):
     """The solve_ivp main loop (same control flow as scipy's), on the C core.
 
-    With ``hybrid`` (a dict of fni_hybrid_options fields), terminal events are
+    With ``hybrid`` (a :class:`_HybridOptions`), terminal events are
     guards handled by ``reset`` through ``fni_hybrid_reset``, exactly as in
     ``fni_integrate_hybrid``.
     """
@@ -3099,9 +3072,9 @@ cdef object _drive(RungeKutta solver, double t0, object t_eval_obj,
     scan.mem = NULL
     _check(fni_event_scan_init(&scan, n_events, n))
     if is_hybrid:
-        hopt.max_resets = hybrid["max_resets"]
-        hopt.min_dwell = hybrid["min_dwell"]
-        hopt.reselect_step = hybrid["reselect_step"]
+        hopt.max_resets = hybrid.max_resets
+        hopt.min_dwell = hybrid.min_dwell
+        hopt.reselect_step = hybrid.reselect_step
         if reset is not None:
             reset_fn = _reset_of(reset, &reset_ctx)
         _check(fni_hybrid_init(&hst, n_events))
@@ -3205,35 +3178,31 @@ cdef object _drive(RungeKutta solver, double t0, object t_eval_obj,
         fni_hybrid_free(&hst)
         fni_event_scan_free(&scan)
 
-    message = MESSAGES.get(status, solver.message)
-
-    if n_events > 0:
-        t_events_out = [np.asarray(te) for te in t_events]
-        y_events_out = [np.asarray(ye) for ye in y_events]
+    event_logs = tuple(EventLog(t=np.asarray(te), y=np.asarray(ye))
+                       for te, ye in zip(t_events, y_events))
+    if is_hybrid:
+        resets = Resets(t=np.asarray(reset_t, dtype=np.float64),
+                        events=np.asarray(reset_e, dtype=np.intp),
+                        y_before=np.asarray(reset_before).reshape(-1, n),
+                        y_after=np.asarray(reset_after).reshape(-1, n), count=len(reset_t))
     else:
-        t_events_out = None
-        y_events_out = None
+        resets = Resets.none(n)
 
     ts = traj.times()
     ys = traj.rows().T
 
+    if status < 0:
+        return SolveFailure(reason=FailureReason(status), t=ts, y=ys, events=event_logs,
+                            resets=resets, nfev=s.nfev, n_accepted=s.n_accepted,
+                            n_rejected=s.n_rejected)
     if dense_output:
         sol = OdeSolution(ts if bounds is None else bounds.times(),
                           segs.rows(), s.tab.dense_kind, n, ncoef)
-    else:
-        sol = None
-
-    out = SolveResult(
-        t=ts, y=ys, sol=sol, t_events=t_events_out, y_events=y_events_out,
-        nfev=s.nfev, njev=0, nlu=0, status=status, message=message,
-        success=status >= 0, n_accepted=s.n_accepted, n_rejected=s.n_rejected,
-    )
-    if is_hybrid:
-        out.t_resets = np.asarray(reset_t, dtype=np.float64)
-        out.reset_events = np.asarray(reset_e, dtype=np.intp)
-        out.y_before_resets = np.asarray(reset_before).reshape(-1, n)
-        out.y_after_resets = np.asarray(reset_after).reshape(-1, n)
-    return out
+        return DenseSolveSuccess(t=ts, y=ys, stop=Stop(status), events=event_logs,
+                                 resets=resets, nfev=s.nfev, n_accepted=s.n_accepted,
+                                 n_rejected=s.n_rejected, sol=sol)
+    return SolveSuccess(t=ts, y=ys, stop=Stop(status), events=event_logs, resets=resets,
+                        nfev=s.nfev, n_accepted=s.n_accepted, n_rejected=s.n_rejected)
 
 
 cdef int _take_t_eval(fni_solver* s, const double[::1] t_eval, Py_ssize_t* t_eval_i,
@@ -3361,10 +3330,13 @@ def solve_ivp(fun, t_span, y0, method="RK45", t_eval=None, dense_output=False,
 
     Returns
     -------
-    OdeResult
-        ``t``, ``y``, ``sol``, ``t_events``, ``y_events``, ``nfev``, ``njev``,
-        ``nlu``, ``status`` (-1 failed, 0 finished, 1 terminal event),
-        ``message``, ``success``, plus ``n_accepted`` and ``n_rejected``.
+    SolveResult
+        A :class:`~fast_numerical_integration.results.SolveSuccess` (with
+        ``dense_output``, a :class:`~fast_numerical_integration.results.DenseSolveSuccess`,
+        which adds ``sol``) or a :class:`~fast_numerical_integration.results.SolveFailure`.
+        Both have ``t``, ``y``, ``events`` (one ``EventLog`` per event function),
+        ``resets`` (empty here), ``nfev``, ``n_accepted`` and ``n_rejected``; a success
+        says how it stopped (``stop``), a failure why (``reason``).
     """
     return _solve(fun, t_span, y0, method, t_eval, dense_output, events, vectorized, args,
                   options, None, None)
@@ -3416,13 +3388,22 @@ def _as_reset(reset, args, Py_ssize_t n):
     return reset
 
 
+@dataclass(frozen=True)
+class _HybridOptions:
+    """The fields of fni_hybrid_options, validated."""
+
+    max_resets: int
+    min_dwell: float
+    reselect_step: bool
+
+
 def _hybrid_options(max_resets, min_dwell, reselect_step):
     max_resets = -1 if max_resets is None else int(max_resets)
     min_dwell = float(min_dwell)
     if not min_dwell >= 0:
         raise ValueError("`min_dwell` must be non-negative.")
-    return {"max_resets": max_resets, "min_dwell": min_dwell,
-            "reselect_step": bool(reselect_step)}
+    return _HybridOptions(max_resets=max_resets, min_dwell=min_dwell,
+                          reselect_step=bool(reselect_step))
 
 
 def solve_hybrid(fun, t_span, y0, events, reset, method="RK45", t_eval=None,
@@ -3448,13 +3429,13 @@ def solve_hybrid(fun, t_span, y0, events, reset, method="RK45", t_eval=None,
     reset : ResetMap or callable
         ``reset(event, t, y, *args)``: ``event`` is the index of the guard in
         ``events`` and ``y`` the state just before it. Return the state just
-        after (length n) to continue, or ``None`` to stop with status 1. A
+        after (length n) to continue, or ``None`` to stop as a terminal event would. A
         native :class:`ResetMap` avoids the Python call overhead.
     max_resets : int or None
-        Stop with status -2 when one more reset would exceed this many
+        Fail with ``FailureReason.RESET_LIMIT`` when one more reset would exceed this many
         (``None``: no limit).
     min_dwell : float
-        Stop with status -3 (Zeno behaviour) if a reset follows the previous
+        Fail with ``FailureReason.ZENO`` if a reset follows the previous
         one by less than this. ``0`` disables the check.
     reselect_step : bool
         Rerun the initial-step heuristic after each reset instead of keeping
@@ -3462,13 +3443,12 @@ def solve_hybrid(fun, t_span, y0, events, reset, method="RK45", t_eval=None,
 
     Returns
     -------
-    OdeResult
-        The fields of :func:`solve_ivp`, plus ``t_resets``, ``reset_events``,
-        ``y_before_resets`` and ``y_after_resets``. Without ``t_eval``, ``t``
-        and ``y`` contain each reset time twice: the state before it, then
-        after. ``sol`` is piecewise across resets and returns the state before
-        a reset at its exact time. ``t_events`` / ``y_events`` record every
-        event with the state before it.
+    SolveResult
+        As :func:`solve_ivp`, with the resets applied in ``resets``. Without
+        ``t_eval``, ``t`` and ``y`` contain each reset time twice: the state before
+        it, then after. ``sol`` is piecewise across resets and returns the state
+        before a reset at its exact time. ``events`` records every event with the
+        state before it.
 
     Notes
     -----
@@ -3505,12 +3485,13 @@ def integrate(fun, t_span, y0, method="RK45", *, rtol=1e-3, atol=1e-6, first_ste
 
     Returns
     -------
-    OdeResult
-        ``t`` (final time), ``y`` (final state, shape (n,)), ``status``,
-        ``message``, ``success``, ``nfev``, ``n_accepted``, ``n_rejected``,
-        ``t_events`` / ``y_events`` (as in solve_ivp; ``None`` without events),
-        ``n_event_records`` (all located events, which may exceed
-        ``max_records``) and ``gil_released``.
+    IntegrateResult
+        An :class:`~fast_numerical_integration.results.IntegrateSuccess` or an
+        :class:`~fast_numerical_integration.results.IntegrateFailure`, with ``t``
+        (final time), ``y`` (final state, shape (n,)), ``nfev``, ``n_accepted``,
+        ``n_rejected``, ``events`` (as in solve_ivp, over the recorded events),
+        ``n_event_records`` (all located events, which may exceed ``max_records``),
+        ``resets`` (empty here) and ``gil_released``.
     """
     return _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step, events, args,
                       max_records, release_gil, None, None, event_detection, n_interior)
@@ -3538,10 +3519,9 @@ def integrate_hybrid(fun, t_span, y0, events, reset, method="RK45", *, rtol=1e-3
 
     Returns
     -------
-    OdeResult
-        The fields of :func:`integrate`, plus ``n_resets`` and, over the
-        recorded events, ``t_resets``, ``reset_events``, ``y_before_resets``
-        and ``y_after_resets``.
+    IntegrateResult
+        As :func:`integrate`, with the resets in ``resets``: ``count`` of them in
+        all, and the times and states of those among the recorded events.
     """
     return _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step, events, args,
                       max_records, release_gil, reset,
@@ -3594,10 +3574,12 @@ def integrate_tangent(fun, t_span, y0, jac, x0=None, method="DOP853", *, rtol=1e
 
     Returns
     -------
-    OdeResult
-        The fields of :func:`integrate_hybrid` (or :func:`integrate` without
-        ``events``), plus ``X`` (at ``t``), ``n_jac`` (Jacobian evaluations) and
-        ``n_tangent_pieces`` (RK4 pieces for ``X``).
+    TangentResult
+        A :class:`~fast_numerical_integration.results.TangentSuccess`, which is
+        :func:`integrate_hybrid`'s success (or :func:`integrate`'s without a reset)
+        plus ``X`` (at ``t``), ``n_jac`` (Jacobian evaluations) and
+        ``n_tangent_pieces`` (RK4 pieces for ``X``); or an
+        :class:`~fast_numerical_integration.results.IntegrateFailure`.
     """
     hybrid = (_hybrid_options(max_resets, min_dwell, reselect_step)
               if reset is not None else None)
@@ -3685,9 +3667,9 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
     fn = _rhs_of(<OdeSystem> system, &ctx)
     nogil_ok = (<OdeSystem> system).c_fn != NULL and ev_array.all_native
     if hybrid is not None:
-        hopt.max_resets = hybrid["max_resets"]
-        hopt.min_dwell = hybrid["min_dwell"]
-        hopt.reselect_step = hybrid["reselect_step"]
+        hopt.max_resets = hybrid.max_resets
+        hopt.min_dwell = hybrid.min_dwell
+        hopt.reselect_step = hybrid.reselect_step
         reset_map = _as_reset(reset, args, n)
         if reset_map is not None:
             reset_fn = _reset_of(reset_map, &reset_ctx)
@@ -3769,38 +3751,47 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
                                           &n_resets, tgp)
     _check(rc)
 
+    k_rec = min(stats.n_records, cap)
     if ev_array.n > 0:
-        k_rec = min(stats.n_records, cap)
         e_arr = np.asarray(rec_e)[:k_rec]
         t_arr = np.asarray(rec_t)[:k_rec]
         y_arr = np.asarray(rec_y_flat)[:k_rec * n].reshape(k_rec, n)
-        t_events = [t_arr[e_arr == e].copy() for e in range(ev_array.n)]
-        y_events = [y_arr[e_arr == e].copy() if np.any(e_arr == e) else np.asarray([])
-                    for e in range(ev_array.n)]
+        event_logs = tuple(
+            EventLog(t=t_arr[e_arr == e].copy(),
+                     y=y_arr[e_arr == e].copy() if np.any(e_arr == e) else np.asarray([]))
+            for e in range(ev_array.n))
     else:
-        t_events = y_events = None
+        event_logs = ()
+    if hybrid is not None:
+        is_reset = np.asarray(rec_reset)[:k_rec].astype(bool)
+        resets = Resets(
+            t=np.asarray(rec_t)[:k_rec][is_reset].copy(),
+            events=np.asarray(rec_e)[:k_rec][is_reset].copy(),
+            y_before=np.asarray(rec_y_flat)[:k_rec * n].reshape(k_rec, n)[is_reset].copy(),
+            y_after=np.asarray(rec_y_after)[:k_rec * n].reshape(k_rec, n)[is_reset].copy(),
+            count=n_resets)
+    else:
+        resets = Resets.none(n)
 
     status = stats.status
-    out = IntegrateResult(
-        t=stats.t_final, y=np.asarray(y_out)[:n].copy(), status=status,
-        message=MESSAGES.get(status, MSG_TOO_SMALL_STEP), success=status >= 0,
-        nfev=stats.nfev, n_accepted=stats.n_accepted, n_rejected=stats.n_rejected,
-        t_events=t_events, y_events=y_events, n_event_records=stats.n_records,
-        gil_released=bool(release_gil),
-    )
+    t_final = stats.t_final
+    y_final = np.asarray(y_out)[:n].copy()
+    if status < 0:
+        return IntegrateFailure(reason=FailureReason(status), t=t_final, y=y_final,
+                                events=event_logs, resets=resets, nfev=stats.nfev,
+                                n_accepted=stats.n_accepted, n_rejected=stats.n_rejected,
+                                n_event_records=stats.n_records,
+                                gil_released=bool(release_gil))
     if tgp != NULL:
-        out.X = X_arr
-        out.n_jac = tg.n_jac
-        out.n_tangent_pieces = tg.n_pieces
-    if hybrid is not None:
-        k_rec = min(stats.n_records, cap)
-        is_reset = np.asarray(rec_reset)[:k_rec].astype(bool)
-        out.n_resets = n_resets
-        out.t_resets = np.asarray(rec_t)[:k_rec][is_reset].copy()
-        out.reset_events = np.asarray(rec_e)[:k_rec][is_reset].copy()
-        out.y_before_resets = np.asarray(rec_y_flat)[:k_rec * n].reshape(k_rec, n)[is_reset].copy()
-        out.y_after_resets = np.asarray(rec_y_after)[:k_rec * n].reshape(k_rec, n)[is_reset].copy()
-    return out
+        return TangentSuccess(t=t_final, y=y_final, stop=Stop(status), events=event_logs,
+                              resets=resets, nfev=stats.nfev, n_accepted=stats.n_accepted,
+                              n_rejected=stats.n_rejected, n_event_records=stats.n_records,
+                              gil_released=bool(release_gil), X=X_arr, n_jac=tg.n_jac,
+                              n_tangent_pieces=tg.n_pieces)
+    return IntegrateSuccess(t=t_final, y=y_final, stop=Stop(status), events=event_logs,
+                            resets=resets, nfev=stats.nfev, n_accepted=stats.n_accepted,
+                            n_rejected=stats.n_rejected, n_event_records=stats.n_records,
+                            gil_released=bool(release_gil))
 
 
 # --- type aliases (described in integrators.pyi) --------------------------------------

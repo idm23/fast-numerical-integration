@@ -10,9 +10,10 @@ from collections.abc import Callable, Sequence
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import ComponentCrossing, OdeSystem, SolveResult, solve_ivp
+from fast_numerical_integration.integrators import ComponentCrossing, OdeSystem, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
 KW: MethodOptions = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12}
@@ -85,13 +86,13 @@ def test_event_params_move_the_level() -> None:
     ev = ComponentCrossing(0, 0.5)
     assert ev.param_names == ("value",)
     lin = native.LinearSystem([[0.0]], b=[1.0])     # y = t
-    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=ev).t_events[0][0] == pytest.approx(0.5)
+    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=ev).events[0].t[0] == pytest.approx(0.5)
     ev.params = [1.25]
     assert ev.value == 1.25
-    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=ev).t_events[0][0] == pytest.approx(1.25)
+    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=ev).events[0].t[0] == pytest.approx(1.25)
     te = native.TimeEvent(0.3)
     te.params = [0.7]
-    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=te).t_events[0][0] == pytest.approx(0.7)
+    assert solve_ivp(lin, (0.0, 2.0), [0.0], events=te).events[0].t[0] == pytest.approx(0.7)
 
 
 def test_args_with_native_system_points_to_params() -> None:

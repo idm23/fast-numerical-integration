@@ -12,8 +12,8 @@ tests can check that the two agree and benchmarks can time both paths.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Protocol, TypedDict
+from dataclasses import dataclass
+from typing import Protocol, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -25,11 +25,47 @@ from fast_numerical_integration.integrators import (
     EventFunction,
     Events,
     MethodName,
-    OdeSolution,
     OdeSystem,
 )
 from fast_numerical_integration.problems import catalog, native
+from fast_numerical_integration.results import SolveResult
+from fast_numerical_integration.testing import (
+    DenseOutput,
+    ScipyResult,
+    dense_output,
+    event_states,
+    event_times,
+    scipy_status,
+)
 from fast_numerical_integration.types import FloatArray, Rhs
+
+
+@dataclass(frozen=True)
+class KeplerParams:
+    """The Kepler scenario's orbit."""
+
+    e: float
+
+
+@dataclass(frozen=True)
+class PendulumParams:
+    """The pendulum scenario's swing."""
+
+    period: float
+    theta0: float
+
+
+@dataclass(frozen=True)
+class BallParams:
+    """The bouncing ball scenario's drop."""
+
+    h0: float
+    e: float
+    n_bounces: int
+
+
+#: What a scenario is built from, beyond its system.
+ScenarioParams: TypeAlias = KeplerParams | PendulumParams | BallParams
 
 
 @dataclass
@@ -43,11 +79,11 @@ class EventScenario:
     python_events: Callable[[], list[Event[[]]]]
     native_events: Callable[[], list[EventFunction]]
     expected_times: list[FloatArray]                     # one array per event
+    params: ScenarioParams
     event_labels: tuple[str, ...] = ()
     plot_pairs: tuple[tuple[int, int], ...] = ((0, 1),)
     plot: str = "orbit"
     notes: str = ""
-    extra: dict[str, float] = field(default_factory=dict)
 
 
 # --- Kepler apsides ------------------------------------------------------------------
@@ -74,7 +110,7 @@ def kepler_apsides(e: float = 0.6, n_orbits: int = 10) -> EventScenario:
         # sits exactly on t_end (where detection would depend on rounding).
         catalog._kepler_rhs, native.Kepler2D, catalog.kepler_y0(e), (0.0, 2 * np.pi * n_orbits + 1.0),
         lambda: [periapsis, apoapsis], native_events, [peri, apo],
-        event_labels=("periapsis", "apoapsis"), extra={"e": e})
+        event_labels=("periapsis", "apoapsis"), params=KeplerParams(e=e))
 
 
 # --- pendulum ---------------------------------------------------------------------------
@@ -102,7 +138,7 @@ def pendulum(theta0: float = 2.5, n_periods: int = 6) -> EventScenario:
         native.Pendulum, np.array([theta0, 0.0]), (0.0, n_periods * period + period / 8),
         lambda: [Event(zero_crossing), Event(turning_point)],
         lambda: [ComponentCrossing(0), ComponentCrossing(1)], [zeros, turns],
-        event_labels=("theta = 0", "omega = 0"), plot="phase", extra={"period": period, "theta0": theta0})
+        event_labels=("theta = 0", "omega = 0"), plot="phase", params=PendulumParams(period=period, theta0=theta0))
 
 
 # --- bouncing ball ------------------------------------------------------------------------
@@ -129,37 +165,29 @@ def bouncing_ball_times(h0: float, e: float, n: int, g: float = G_EARTH) -> Floa
     return np.cumsum(flights)
 
 
-class _Solution(Protocol):
-    """What :func:`bounce` reads of a ``solve_ivp`` result (ours or SciPy's)."""
-
-    nfev: int
-    t: FloatArray
-    y: FloatArray
-    status: int
-
-    @property
-    def sol(self) -> OdeSolution | None: ...
-    @property
-    def t_events(self) -> list[FloatArray] | None: ...
-    @property
-    def y_events(self) -> list[FloatArray] | None: ...
-
-
 class Solve(Protocol):
+    """A ``solve_ivp``: ours, or SciPy's."""
+
     def __call__(self, fun: OdeSystem | Rhs, t_span: tuple[float, float], y0: npt.ArrayLike, *,
                  method: MethodName, events: Events, dense_output: bool, rtol: float,
-                 atol: float) -> _Solution: ...
+                 atol: float) -> SolveResult | ScipyResult: ...
 
 
-class Bounces(TypedDict):
+@dataclass(frozen=True, eq=False)
+class Bounces:
     """What :func:`bounce` returns."""
 
+    #: The impact times.
     times: FloatArray
+    #: The speeds at impact.
     speeds: FloatArray
+    #: Right-hand-side evaluations over all flights.
     nfev: int
+    #: The stitched trajectory.
     t: FloatArray
     y: FloatArray
-    dense: list[OdeSolution | None]
+    #: Each flight's interpolant (None where a solve did not give one).
+    dense: list[DenseOutput | None]
 
 
 def bounce(solve: Solve, h0: float = 10.0, e: float = 0.8, n_bounces: int = 10, g: float = G_EARTH,
@@ -185,7 +213,7 @@ def bounce(solve: Solve, h0: float = 10.0, e: float = 0.8, n_bounces: int = 10, 
     nfev = 0
     ts: list[FloatArray] = []
     ys: list[FloatArray] = []
-    sols: list[OdeSolution | None] = []
+    sols: list[DenseOutput | None] = []
     t_max = float(bouncing_ball_times(h0, e, n_bounces + 1, g)[-1])
     for _ in range(n_bounces):
         sol = solve(fun, (t0, t_max), y0, method=method, events=events, dense_output=True, rtol=rtol,
@@ -193,18 +221,16 @@ def bounce(solve: Solve, h0: float = 10.0, e: float = 0.8, n_bounces: int = 10, 
         nfev += sol.nfev
         ts.append(sol.t)
         ys.append(sol.y)
-        sols.append(sol.sol)
-        if sol.status != 1 or sol.t_events is None or sol.y_events is None:
+        sols.append(dense_output(sol))
+        if scipy_status(sol) != 1:
             break
-        t_hit = float(sol.t_events[0][0])
-        v_hit = float(sol.y_events[0][0, 1])
+        t_hit = float(event_times(sol)[0][0])
+        v_hit = float(event_states(sol)[0][0, 1])
         times.append(t_hit)
         speeds.append(-v_hit)
         t0, y0 = t_hit, np.array([0.0, -e * v_hit])
-    return {
-        "times": np.array(times), "speeds": np.array(speeds), "nfev": nfev,
-        "t": np.concatenate(ts), "y": np.concatenate(ys, axis=1), "dense": sols,
-    }
+    return Bounces(times=np.array(times), speeds=np.array(speeds), nfev=nfev, t=np.concatenate(ts),
+                   y=np.concatenate(ys, axis=1), dense=sols)
 
 
 def bouncing_ball(h0: float = 10.0, e: float = 0.8, n_bounces: int = 10) -> EventScenario:
@@ -214,7 +240,7 @@ def bouncing_ball(h0: float = 10.0, e: float = 0.8, n_bounces: int = 10) -> Even
         (0.0, float(bouncing_ball_times(h0, e, n_bounces + 1)[-1])),
         lambda: [], lambda: [], [bouncing_ball_times(h0, e, n_bounces)],
         event_labels=("impact",), plot="timeseries",
-        extra={"h0": h0, "e": e, "n_bounces": n_bounces})
+        params=BallParams(h0=h0, e=e, n_bounces=n_bounces))
 
 
 def all_scenarios() -> list[EventScenario]:

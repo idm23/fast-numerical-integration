@@ -120,23 +120,31 @@ Findings worth knowing:
 ### Using the Cython engine
 
 `integrators.solve_ivp` takes the same arguments as `scipy.integrate.solve_ivp`
-(default method `RK45`):
+(default method `RK45`). Its result is typed rather than SciPy's dict: a
+`SolveSuccess` (a `DenseSolveSuccess`, with `sol`, when `dense_output=True`) or a
+`SolveFailure`, from `fast_numerical_integration.results`:
 
 ```python
 import numpy as np
 from fast_numerical_integration.integrators import ComponentCrossing, solve_ivp
+from fast_numerical_integration.results import DenseSolveSuccess, SolveFailure
 from fast_numerical_integration.three_body import figure_eight_system
 
 system = figure_eight_system()
-sol = solve_ivp(
+result = solve_ivp(
     system.native_rhs(), (0.0, system.period), system.y0, method="DOP853",
     t_eval=np.linspace(0.0, system.period, 2000), dense_output=True,
     events=[ComponentCrossing(1, direction=1)],    # y1 crosses 0 upward
     rtol=1e-10, atol=1e-12,
 )
-sol.t, sol.y              # solution at t_eval
-sol.sol(1.234)            # dense interpolant anywhere in the interval
-sol.t_events, sol.y_events
+match result:
+    case DenseSolveSuccess():
+        result.t, result.y            # solution at t_eval
+        result.sol(1.234)             # dense interpolant anywhere in the interval
+        result.events[0].t, result.events[0].y   # the crossings, and the states there
+        result.stop                   # Stop.END, or Stop.EVENT for a terminal event
+    case SolveFailure():
+        result.reason, result.message # e.g. FailureReason.STEP_TOO_SMALL
 ```
 
 Plain Python RHS and event callables also work, with SciPy's `terminal` and
@@ -183,7 +191,7 @@ All three entry points run on one C core, so they take bit-identical steps:
 
 | entry point | what it does |
 |---|---|
-| `solve_ivp(...)` | full SciPy-compatible API: trajectory, `t_eval`, dense output, events |
+| `solve_ivp(...)` | SciPy's arguments: trajectory, `t_eval`, dense output, events |
 | `integrate(...)` | endpoint + event locations only (shooting). Releases the GIL when the system and events are native, so Python threads run in parallel |
 | `fni_integrate(...)` (C) | `cimport`able from other Cython modules and callable inside `with nogil`. `batch.integrate_batch` is the reference example: it propagates many segments at ~1 µs per segment |
 
@@ -238,9 +246,9 @@ res.t_resets, res.y_before_resets, res.y_after_resets
   the same step still fires.
 - **Guards with a root at the same instant** each fire once, in index order,
   whether they are exactly tied or apart by round-off.
-- **Zeno behaviour:** `max_resets` (status -2) and `min_dwell` (status -3,
-  two resets closer than this) end the integration cleanly instead of
-  chattering forever.
+- **Zeno behaviour:** `max_resets` (`FailureReason.RESET_LIMIT`) and `min_dwell`
+  (`FailureReason.ZENO`, two resets closer than this) end the integration
+  cleanly instead of chattering forever.
 - **Bit-identical drivers:** `solve_hybrid` (trajectory, `t_eval`, dense
   output) and `integrate_hybrid` (endpoint) take the same steps. In C,
   `fni_integrate_hybrid` runs a whole hybrid integration inside `with nogil`;
@@ -535,6 +543,15 @@ require before merging.
       PEP 8 names: `NBodyGravity(g=...)` and `.g`, `integrate_tangent(x0=...)`,
       `LinearSystem(a, b)`, `LinearJacobian(a)`, `Brusselator(a, b)`;
       `param_names` are unchanged (0.7.0).
+- [x] **Typed results** — every entry point returns a success or a failure
+      dataclass from `fast_numerical_integration.results`, never a dict:
+      `SolveResult` (`SolveSuccess`, `DenseSolveSuccess` with `sol`, or
+      `SolveFailure`), `IntegrateResult` and `TangentResult` (whose success
+      carries `X`). A success says how it stopped (`Stop`), a failure why
+      (`FailureReason`); both keep `t`, `y`, `events` (one `EventLog` per event
+      function) and `resets`. `integrate_batch` returns a `BatchResult`.
+      **Breaking:** `OdeResult`, `status`, `success`, `t_events`/`y_events`,
+      the `*_resets` fields and `MESSAGES` are gone (0.8.0).
 - Code generation is out of scope: a downstream package that generates its
   right-hand sides (for example with SymPy) builds them on this C API.
 

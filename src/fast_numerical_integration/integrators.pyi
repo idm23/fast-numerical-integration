@@ -1,11 +1,17 @@
 """Types of the compiled :mod:`fast_numerical_integration.integrators` (``integrators.pyx``)."""
 
 from collections.abc import Callable, Sequence
-from typing import Literal, TypeAlias, overload, type_check_only
+from typing import Literal, TypeAlias, overload
 
 import numpy as np
 import numpy.typing as npt
 
+from fast_numerical_integration.results import (
+    DenseSolveResult,
+    IntegrateResult,
+    SolveResult,
+    TangentResult,
+)
 from fast_numerical_integration.types import FloatArray as FloatArray
 
 IntArray: TypeAlias = npt.NDArray[np.intp]
@@ -24,12 +30,6 @@ MethodName: TypeAlias = Literal["RK23", "RK45", "DOP853"]
 Method: TypeAlias = MethodName | type[RungeKutta]
 EventDetection: TypeAlias = Literal["endpoints", "interior"]
 Tolerance: TypeAlias = float | npt.ArrayLike
-#: A value of a result's fields.
-ResultValue: TypeAlias = (
-    float | int | bool | str | FloatArray | IntArray | list[FloatArray] | OdeSolution | None
-)
-
-MESSAGES: dict[int, str]
 MSG_TOO_SMALL_STEP: str
 METHOD_IDS: dict[str, int]
 METHODS: dict[str, type[RungeKutta]]
@@ -180,95 +180,13 @@ class RK23(RungeKutta): ...
 class RK45(RungeKutta): ...
 class DOP853(RungeKutta): ...
 
-class OdeResult(dict[str, ResultValue]):
-    """Integration result: SciPy's ``OdeResult`` fields, with attribute access."""
-
-    status: int
-    message: str
-    success: bool
-    nfev: int
-    n_accepted: int
-    n_rejected: int
-    y: FloatArray
-    # Hybrid integrations only (solve_hybrid, integrate_hybrid, integrate_tangent with a reset).
-    t_resets: FloatArray
-    reset_events: IntArray
-    y_before_resets: FloatArray
-    y_after_resets: FloatArray
-    @property
-    def t_events(self) -> list[FloatArray] | None:
-        """The located events' times, one array per event; None without events."""
-    @property
-    def y_events(self) -> list[FloatArray] | None:
-        """The states at the located events, one array per event; None without events."""
-
-class SolveResult(OdeResult):
-    """The trajectory, from :func:`solve_ivp` and :func:`solve_hybrid`."""
-
-    t: FloatArray
-    njev: int
-    nlu: int
-    @property
-    def sol(self) -> OdeSolution | None:
-        """The dense output (``dense_output=True``), else None."""
-
-class IntegrateResult(OdeResult):
-    """The end point, from :func:`integrate`, :func:`integrate_hybrid` and :func:`integrate_tangent`."""
-
-    t: float
-    n_event_records: int
-    gil_released: bool
-    n_resets: int
-    # integrate_tangent only.
-    X: FloatArray
-    n_jac: int
-    n_tangent_pieces: int
-
-# What the overloads below return: the classes above at run time, with the fields an
-# argument guarantees (events given: their lists; dense_output=True: the interpolant).
-# For annotations only: import them under ``typing.TYPE_CHECKING``.
-@type_check_only
-class _WithEvents(OdeResult):
-    @property
-    def t_events(self) -> list[FloatArray]: ...
-    @property
-    def y_events(self) -> list[FloatArray]: ...
-
-@type_check_only
-class SolveResultWithEvents(SolveResult, _WithEvents): ...
-
-@type_check_only
-class DenseSolveResult(SolveResult):
-    @property
-    def sol(self) -> OdeSolution: ...
-
-@type_check_only
-class DenseSolveResultWithEvents(SolveResultWithEvents, DenseSolveResult): ...
-
-@type_check_only
-class IntegrateResultWithEvents(IntegrateResult, _WithEvents): ...
-
 @overload
 def solve_ivp(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
               method: Method = "RK45", t_eval: npt.ArrayLike | None = None, *, dense_output: Literal[True],
-              events: Events, vectorized: bool = False, args: Args | None = None,
-              first_step: float | None = None, max_step: float = ..., rtol: Tolerance = 1e-3,
-              atol: Tolerance = 1e-6, event_detection: EventDetection = "endpoints",
-              n_interior: int = 4) -> DenseSolveResultWithEvents: ...
-@overload
-def solve_ivp(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
-              method: Method = "RK45", t_eval: npt.ArrayLike | None = None, *, dense_output: Literal[True],
-              events: None = None, vectorized: bool = False, args: Args | None = None,
+              events: Events | None = None, vectorized: bool = False, args: Args | None = None,
               first_step: float | None = None, max_step: float = ..., rtol: Tolerance = 1e-3,
               atol: Tolerance = 1e-6, event_detection: EventDetection = "endpoints",
               n_interior: int = 4) -> DenseSolveResult: ...
-@overload
-def solve_ivp(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
-              method: Method = "RK45", t_eval: npt.ArrayLike | None = None, dense_output: bool = False, *,
-              events: Events, vectorized: bool = False, args: Args | None = None,
-              first_step: float | None = None, max_step: float = ..., rtol: Tolerance = 1e-3,
-              atol: Tolerance = 1e-6, event_detection: EventDetection = "endpoints",
-              n_interior: int = 4) -> SolveResultWithEvents: ...
 @overload
 def solve_ivp(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
               method: Method = "RK45", t_eval: npt.ArrayLike | None = None, dense_output: bool = False,
@@ -283,7 +201,7 @@ def solve_hybrid(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.
                  args: Args | None = None, max_resets: int | None = 10000, min_dwell: float = 0.0,
                  reselect_step: bool = False, first_step: float | None = None, max_step: float = ...,
                  rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6, event_detection: EventDetection = "endpoints",
-                 n_interior: int = 4) -> DenseSolveResultWithEvents: ...
+                 n_interior: int = 4) -> DenseSolveResult: ...
 @overload
 def solve_hybrid(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
                  events: Events, reset: ResetMap | ResetCallable | None, method: Method = "RK45",
@@ -291,14 +209,7 @@ def solve_hybrid(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.
                  args: Args | None = None, max_resets: int | None = 10000, min_dwell: float = 0.0,
                  reselect_step: bool = False, *, first_step: float | None = None, max_step: float = ...,
                  rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6, event_detection: EventDetection = "endpoints",
-                 n_interior: int = 4) -> SolveResultWithEvents: ...
-@overload
-def integrate(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
-              method: MethodName = "RK45", *, events: Events, rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6,
-              first_step: float | None = None, max_step: float = ..., args: Args | None = None,
-              max_records: int = 1024, release_gil: bool | None = None,
-              event_detection: EventDetection = "endpoints", n_interior: int = 4) -> IntegrateResultWithEvents: ...
-@overload
+                 n_interior: int = 4) -> SolveResult: ...
 def integrate(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
               method: MethodName = "RK45", *, rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6,
               first_step: float | None = None, max_step: float = ..., events: Events | None = None,
@@ -310,21 +221,7 @@ def integrate_hybrid(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: 
                      max_step: float = ..., args: Args | None = None, max_resets: int | None = 10000,
                      min_dwell: float = 0.0, reselect_step: bool = False, max_records: int = 1024,
                      release_gil: bool | None = None, event_detection: EventDetection = "endpoints",
-                     n_interior: int = 4, step_to_event: bool = False) -> IntegrateResultWithEvents: ...
-@overload
-def integrate_tangent(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
-                      jac: Jacobian | Callable[..., npt.ArrayLike], x0: npt.ArrayLike | None = None,
-                      method: MethodName = "DOP853", *, events: Events, rtol: Tolerance = 1e-3,
-                      atol: Tolerance = 1e-6, tangent_rtol: float = 1e-8, tangent_atol: float = 1e-10,
-                      max_depth: int = 4, tangent_order: Literal[4, 6] = 4, sparsity: npt.ArrayLike | None = None,
-                      reset: ResetMap | ResetCallable | None = None,
-                      tangent_reset: TangentReset | Callable[..., npt.ArrayLike] | None = None,
-                      first_step: float | None = None, max_step: float = ..., args: Args | None = None,
-                      max_resets: int | None = 10000, min_dwell: float = 0.0, reselect_step: bool = False,
-                      max_records: int = 1024, release_gil: bool | None = None,
-                      event_detection: EventDetection = "endpoints", n_interior: int = 4,
-                      step_to_event: bool = False) -> IntegrateResultWithEvents: ...
-@overload
+                     n_interior: int = 4, step_to_event: bool = False) -> IntegrateResult: ...
 def integrate_tangent(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,
                       jac: Jacobian | Callable[..., npt.ArrayLike], x0: npt.ArrayLike | None = None,
                       method: MethodName = "DOP853", *, rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6,
@@ -336,4 +233,4 @@ def integrate_tangent(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0:
                       max_resets: int | None = 10000, min_dwell: float = 0.0, reselect_step: bool = False,
                       max_records: int = 1024, release_gil: bool | None = None,
                       event_detection: EventDetection = "endpoints", n_interior: int = 4,
-                      step_to_event: bool = False) -> IntegrateResult: ...
+                      step_to_event: bool = False) -> TangentResult: ...

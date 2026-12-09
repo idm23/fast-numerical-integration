@@ -14,6 +14,7 @@ import pytest
 
 from fast_numerical_integration.events import Event
 from fast_numerical_integration.integrators import MethodName, integrate_hybrid, integrate_tangent
+from fast_numerical_integration.testing import expect_success, scipy_status
 from fast_numerical_integration.types import FloatArray
 
 METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
@@ -43,11 +44,11 @@ def test_a_kink_is_crossed_at_the_tolerance(method: MethodName, rtol: float) -> 
     for step_to in (False, True):
         r = integrate_hybrid(_kinked, (0.0, 3.0), [0.0], [_at_one], _keep, method=method, rtol=rtol,
                              atol=rtol * 1e-2, step_to_event=step_to)
-        assert r.status == 0 and r.n_resets == 1
+        assert scipy_status(r) == 0 and r.resets.count == 1
         errors[step_to] = abs(r.y[0] - exact) / exact
         if step_to:     # recorded where it was reached: just past the kink, on the flow
-            assert r.t_resets[0] == pytest.approx(1.0, abs=1e-12)
-            assert r.y_after_resets[0][0] > 1.0
+            assert r.resets.t[0] == pytest.approx(1.0, abs=1e-12)
+            assert r.resets.y_after[0][0] > 1.0
     assert errors[True] < 10 * rtol
     if method != "RK23":        # whose own error, not the interpolant's, dominates
         assert errors[True] < errors[False] / 5
@@ -74,9 +75,9 @@ def test_each_crossing_fires_once(method: MethodName) -> None:
     for step_to in (False, True):
         r = integrate_hybrid(_spring, (0.0, 30.0), [0.0, 1.0], [_at_half], _keep, method=method, rtol=1e-9,
                              atol=1e-11, step_to_event=step_to, max_records=100)
-        assert r.status == 0
-        counts[step_to] = r.n_resets
-        assert np.all(np.diff(r.t_resets) > 0.1)          # half a period and more apart
+        assert scipy_status(r) == 0
+        counts[step_to] = r.resets.count
+        assert np.all(np.diff(r.resets.t) > 0.1)          # half a period and more apart
     assert counts[True] == counts[False] > 6
 
 
@@ -94,9 +95,9 @@ def test_tangent_across_a_kink() -> None:
     def jac(t: float, y: FloatArray) -> FloatArray:
         return np.array([[1.0 if y[0] > 1.0 else 0.0]])
 
-    r = integrate_tangent(_kinked, (0.0, 3.0), [0.0], jac, events=[_at_one], reset=_keep, rtol=1e-10,
-                          atol=1e-12, tangent_rtol=1e-10, tangent_atol=1e-12, step_to_event=True)
-    assert r.status == 0
+    r = expect_success(integrate_tangent(_kinked, (0.0, 3.0), [0.0], jac, events=[_at_one], reset=_keep, rtol=1e-10,
+                          atol=1e-12, tangent_rtol=1e-10, tangent_atol=1e-12, step_to_event=True))
+    assert scipy_status(r) == 0
     assert r.y[0] == pytest.approx(np.exp(2.0), rel=1e-9)
     assert r.X[0, 0] == pytest.approx(np.exp(2.0), rel=1e-7)
 
@@ -117,12 +118,12 @@ def test_a_guard_at_its_rounding_fires_once(method: MethodName, q: float) -> Non
     still crosses, so each crossing fires once."""
     r = integrate_hybrid(_kinked, (0.0, 3.0), [0.0], [_quantized(_at_one, q)], _keep, method=method,
                          rtol=1e-9, atol=1e-11, step_to_event=True)
-    assert r.status == 0 and r.n_resets == 1
-    assert r.y_after_resets[0][0] > 1.0
+    assert scipy_status(r) == 0 and r.resets.count == 1
+    assert r.resets.y_after[0][0] > 1.0
     r = integrate_hybrid(_spring, (0.0, 30.0), [0.0, 1.0], [_quantized(_at_half, q)], _keep, method=method,
                          rtol=1e-9, atol=1e-11, step_to_event=True, max_records=100)
-    assert r.status == 0
-    assert np.all(np.diff(r.t_resets) > 0.1)
+    assert scipy_status(r) == 0
+    assert np.all(np.diff(r.resets.t) > 0.1)
     clean = integrate_hybrid(_spring, (0.0, 30.0), [0.0, 1.0], [_at_half], _keep, method=method, rtol=1e-9,
                              atol=1e-11, step_to_event=True, max_records=100)
-    assert r.n_resets == clean.n_resets
+    assert r.resets.count == clean.resets.count

@@ -24,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from fast_numerical_integration.results import BatchResult
+
 from fast_numerical_integration.integrators cimport (
     FNI_DOP853,
     FNI_OK,
@@ -78,7 +80,7 @@ def integrate_batch(OdeSystem system not None, t0, t1, y0, method="DOP853", *, d
 
     Returns
     -------
-    dict
+    BatchResult
         ``y`` (m, n) final states, ``t`` (m,) final times, ``status`` (m,)
         (0 finished, -1 step size too small), ``nfev`` (m,).
     """
@@ -104,7 +106,7 @@ def integrate_batch(OdeSystem system not None, t0, t1, y0, method="DOP853", *, d
     status = np.zeros(m, dtype=np.intc)
     nfev = np.zeros(m, dtype=np.intp)
     if m == 0:
-        return {"y": y1[:, :n], "t": t_final, "status": status, "nfev": nfev}
+        return BatchResult(y=y1[:, :n], t=t_final, status=status, nfev=nfev)
     if n == 0:
         y0_arr = np.zeros((m, 1))
 
@@ -139,4 +141,4 @@ def integrate_batch(OdeSystem system not None, t0, t1, y0, method="DOP853", *, d
         with ThreadPoolExecutor(n_threads) as pool:
             for fut in [pool.submit(run, int(a), int(b)) for a, b in zip(bounds[:-1], bounds[1:])]:
                 fut.result()
-    return {"y": y1[:, :n], "t": t_final, "status": status, "nfev": nfev}
+    return BatchResult(y=y1[:, :n], t=t_final, status=status, nfev=nfev)

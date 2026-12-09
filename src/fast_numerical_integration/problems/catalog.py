@@ -33,9 +33,10 @@ import numpy.typing as npt
 from scipy.linalg import expm
 from scipy.special import ellipj
 
-from fast_numerical_integration.integrators import OdeSystem, SolveResult, solve_ivp
+from fast_numerical_integration.integrators import OdeSystem, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.results import DenseSolveSuccess
 from fast_numerical_integration.three_body import figure_eight_system
 from fast_numerical_integration.types import FloatArray, Rhs, StateFunction, TimeFunction
 
@@ -757,11 +758,11 @@ REFERENCE_ATOL = 1e-15
 
 
 @cache
-def _tight_solution(name: str) -> SolveResult:
+def _tight_solution(name: str) -> DenseSolveSuccess:
     p = get(name)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", dense_output=True,
                     rtol=REFERENCE_RTOL, atol=REFERENCE_ATOL)
-    if not sol.success:
+    if not isinstance(sol, DenseSolveSuccess):
         raise RuntimeError(f"reference integration of {name} failed: {sol.message}")
     return sol
 
@@ -776,10 +777,7 @@ def reference(p: Problem, t: float | Sequence[float] | FloatArray) -> FloatArray
     ts = np.atleast_1d(np.asarray(t, dtype=float))
     if p.exact is not None:
         return p.exact(ts)
-    sol = _tight_solution(p.name).sol
-    if sol is None:
-        raise RuntimeError(f"the reference integration of {p.name} has no dense output")
-    return sol(ts)
+    return _tight_solution(p.name).sol(ts)
 
 
 def reference_end(p: Problem) -> FloatArray:

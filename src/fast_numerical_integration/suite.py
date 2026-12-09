@@ -26,15 +26,23 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple, Protocol, TypeVar
+from typing import NamedTuple, TypeAlias, TypeVar
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from scipy.integrate import solve_ivp as scipy_solve_ivp
 
-from fast_numerical_integration.integrators import MethodName, OdeSolution, solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog, events
+from fast_numerical_integration.results import DenseSolveSuccess, SolveResult
+from fast_numerical_integration.testing import (
+    ScipyResult,
+    dense_output,
+    event_states,
+    event_times,
+    scipy_status,
+)
 from fast_numerical_integration.types import FloatArray
 
 logger = logging.getLogger(__name__)
@@ -132,20 +140,8 @@ def time_call(fn: Callable[[], R], budget: float = 0.4, max_reps: int = 7) -> tu
     return best, result
 
 
-class Solution(Protocol):
-    """What the suite reads of a ``solve_ivp`` result (SciPy's or ours)."""
-
-    nfev: int
-    status: int
-    t: FloatArray
-    y: FloatArray
-
-    @property
-    def sol(self) -> OdeSolution | None: ...
-    @property
-    def t_events(self) -> list[FloatArray] | None: ...
-    @property
-    def y_events(self) -> list[FloatArray] | None: ...
+#: A ``solve_ivp`` result: ours, or SciPy's.
+Solution: TypeAlias = SolveResult | ScipyResult
 
 
 def _engine_call(engine: str, p: catalog.Problem, method: MethodName, rtol: float, *,
@@ -217,7 +213,7 @@ def run_problem(p: catalog.Problem, quick: bool = False) -> ProblemResult:
         for method in METHODS:
             for engine in engines:
                 t, sol = time_call(_engine_call(engine, p, method, BENCH_RTOL, t_eval=_t_eval_for(p)))
-                res.bench[(engine, method)] = Bench(t, sol.nfev, sol.status, _accuracy(p, sol))
+                res.bench[(engine, method)] = Bench(t, sol.nfev, scipy_status(sol), _accuracy(p, sol))
 
         rtols = SWEEP_RTOLS if not quick else SWEEP_RTOLS[1::2]
         for engine in ("cython", "scipy"):
@@ -235,9 +231,10 @@ def run_problem(p: catalog.Problem, quick: bool = False) -> ProblemResult:
         scale = max(float(np.max(np.abs(ref))), 1e-300)
         for engine in ("cython", "scipy"):
             sol = _engine_call(engine, p, "DOP853", DETAIL_RTOL, dense_output=True)()
-            if sol.sol is None:
+            dense = dense_output(sol)
+            if dense is None:
                 raise RuntimeError(f"{engine} gave no dense output for {p.name}")
-            y = sol.sol(tq)
+            y = dense(tq)
             d = Detail(tq, np.max(np.abs(y - ref), axis=0) / scale, sol.t[1:], np.abs(np.diff(sol.t)))
             if p.invariants:
                 name, inv = next(iter(p.invariants.items()))
@@ -459,14 +456,14 @@ class EventOutcome:
 
 
 def _run(solution: Solution) -> tuple[list[FloatArray], int]:
-    return solution.t_events or [], solution.nfev
+    return event_times(solution), solution.nfev
 
 
 def run_event_scenario(sc: events.EventScenario) -> EventOutcome:
     rtol, atol = DETAIL_RTOL, _atol(DETAIL_RTOL)
     runs: dict[str, EventRun] = {}
-    if sc.name == "bouncing_ball":
-        h0, e, n = sc.extra["h0"], sc.extra["e"], int(sc.extra["n_bounces"])
+    if isinstance(sc.params, events.BallParams):
+        h0, e, n = sc.params.h0, sc.params.e, sc.params.n_bounces
 
         def bounce(solve: events.Solve, native_rhs: bool = True, native_event: bool = True) -> events.Bounces:
             return events.bounce(solve, h0, e, n, native_rhs=native_rhs, native_event=native_event,
@@ -479,10 +476,10 @@ def run_event_scenario(sc: events.EventScenario) -> EventOutcome:
         }
         for name, fn in bounces.items():
             t, r = time_call(fn)
-            runs[name] = EventRun(t, [r["times"]], r["nfev"])
+            runs[name] = EventRun(t, [r.times], r.nfev)
         r = bounce(solve_ivp)
         # Smooth curve from each flight's dense output (steps alone are too sparse).
-        segs = [(d, np.linspace(d.t_min, d.t_max, 200)) for d in r["dense"] if d is not None]
+        segs = [(d, np.linspace(d.t_min, d.t_max, 200)) for d in r.dense if d is not None]
         trajectory = (np.concatenate([tq for _, tq in segs]), np.concatenate([d(tq) for d, tq in segs], axis=1))
         return EventOutcome(sc, runs, trajectory)
     solves: dict[str, Callable[[], Solution]] = {
@@ -496,13 +493,14 @@ def run_event_scenario(sc: events.EventScenario) -> EventOutcome:
     for name, fn in solves.items():
         t, r = time_call(fn)
         runs[name] = EventRun(t, *_run(r))
-    sol = solve_ivp(sc.native(), sc.t_span, sc.y0, dense_output=True, method="DOP853", rtol=rtol, atol=atol).sol
-    if sol is None:
-        raise RuntimeError(f"no dense output for {sc.name}")
+    dense = solve_ivp(sc.native(), sc.t_span, sc.y0, dense_output=True, method="DOP853", rtol=rtol, atol=atol)
+    if not isinstance(dense, DenseSolveSuccess):
+        raise RuntimeError(f"no dense output for {sc.name}: {dense.message}")
+    sol = dense.sol
     tq = np.linspace(*sc.t_span, 2000)
     located = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), method="DOP853", rtol=rtol,
                         atol=atol)
-    return EventOutcome(sc, runs, (tq, sol(tq)), located.y_events or [])
+    return EventOutcome(sc, runs, (tq, sol(tq)), event_states(located))
 
 
 EVENT_RUN_STYLE = {

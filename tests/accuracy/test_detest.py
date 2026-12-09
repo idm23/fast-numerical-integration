@@ -13,9 +13,11 @@ import itertools
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import MethodName, SolveResult, solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.results import DenseSolveSuccess, SolveResult
+from fast_numerical_integration.testing import scipy_status
 
 TOLERANCES = (1e-3, 1e-6, 1e-9)
 METHODS = ("RK23", "RK45", "DOP853")
@@ -35,7 +37,7 @@ def _solve(p: Problem, method: MethodName, rtol: float, dense_output: bool = Fal
 def test_global_error_bounded_by_tolerance(problem: Problem, method: MethodName) -> None:
     for rtol in TOLERANCES:
         sol = _solve(problem, method, rtol)
-        assert sol.success
+        assert scipy_status(sol) >= 0
         err = catalog.end_error(problem, sol.y[:, -1])
         assert err < GLOBAL_ERROR_FACTOR[method] * rtol, f"rtol={rtol:g}: error {err:.2e}"
 
@@ -82,7 +84,7 @@ def test_whole_trajectory_against_exact_solution(problem: Problem, method: Metho
     """
     rtol = 1e-8
     sol = _solve(problem, method, rtol, dense_output=True)
-    assert problem.exact is not None and sol.sol is not None
+    assert problem.exact is not None and isinstance(sol, DenseSolveSuccess)
     tq = np.linspace(problem.t_span[0], problem.t_span[1], 997)
     exact_q = problem.exact(tq)
     scale = max(np.max(np.abs(exact_q)), 1e-300)

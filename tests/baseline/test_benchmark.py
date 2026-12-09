@@ -9,6 +9,7 @@ import math
 from fast_numerical_integration.benchmark import (
     DEFAULT_ENGINES,
     DEFAULT_METHODS,
+    BenchmarkSuccess,
     benchmark_solver,
     format_table,
     make_scipy_solver,
@@ -23,7 +24,7 @@ def test_run_benchmarks_covers_all_methods() -> None:
         f"{e} {m}" for m in DEFAULT_METHODS for e in DEFAULT_ENGINES
     ]
     for r in results:
-        assert r.success
+        assert isinstance(r, BenchmarkSuccess)
         assert r.best_ms > 0.0
         assert r.nfev > 0
         assert math.isfinite(r.energy_drift)
@@ -34,6 +35,7 @@ def test_high_accuracy_solver_returns_to_start() -> None:
     system = figure_eight_system()
     solver = make_scipy_solver("DOP853", rtol=1e-10, atol=1e-12)
     result = benchmark_solver(system, solver, "scipy DOP853", n_repeats=2)
+    assert isinstance(result, BenchmarkSuccess)
     # One period of the figure-eight should close on itself.
     assert result.periodicity_error < 1e-2
     assert result.energy_drift < 1e-6

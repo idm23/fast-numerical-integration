@@ -19,18 +19,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import fmean, pstdev
-from typing import Protocol
+from typing import TypeAlias
 
 import numpy as np
 from scipy.integrate import solve_ivp
 
 from fast_numerical_integration import integrators
 from fast_numerical_integration.integrators import MethodName
+from fast_numerical_integration.results import SolveResult
+from fast_numerical_integration.testing import ScipyResult, scipy_status
 from fast_numerical_integration.three_body import (
     ThreeBodySystem,
     figure_eight_system,
 )
-from fast_numerical_integration.types import FloatArray
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,9 @@ DEFAULT_METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 DEFAULT_ENGINES = ("scipy", "cython+pyrhs", "cython")
 
 
-@dataclass
-class BenchmarkResult:
-    """Timing and accuracy summary for one solver on one system."""
+@dataclass(frozen=True)
+class Timing:
+    """How long one solver took on one system, over ``n_repeats`` runs."""
 
     label: str
     n_repeats: int
@@ -51,9 +52,6 @@ class BenchmarkResult:
     mean_ms: float
     stdev_ms: float
     nfev: int
-    energy_drift: float
-    periodicity_error: float
-    success: bool
 
     @property
     def evals_per_ms(self) -> float:
@@ -61,17 +59,28 @@ class BenchmarkResult:
         return self.nfev / self.best_ms if self.best_ms > 0 else float("nan")
 
 
-# A solver takes a system and returns a scipy-style result object exposing
-# ``.success``, ``.nfev`` and ``.y`` (state columns, positions above velocities).
-class Solution(Protocol):
-    """What the benchmark reads of a solver's result (SciPy's or ours)."""
+@dataclass(frozen=True)
+class BenchmarkSuccess(Timing):
+    """A solver that integrated the period: its timing and its accuracy."""
 
-    success: bool
-    nfev: int
-    y: FloatArray
+    #: The change in energy over the period.
+    energy_drift: float
+    #: The distance from the final state to the initial one (zero for an exact orbit).
+    periodicity_error: float
 
 
-Solver = Callable[[ThreeBodySystem], Solution]
+@dataclass(frozen=True)
+class BenchmarkFailure(Timing):
+    """A solver that failed to integrate the period: its timing, and why."""
+
+    message: str
+
+
+BenchmarkResult: TypeAlias = BenchmarkSuccess | BenchmarkFailure
+
+#: A solver takes a system and returns its ``solve_ivp`` result (ours or SciPy's), with
+#: the state in columns, positions above velocities.
+Solver = Callable[[ThreeBodySystem], SolveResult | ScipyResult]
 
 
 def make_scipy_solver(method: MethodName, *, rtol: float, atol: float) -> Solver:
@@ -81,7 +90,7 @@ def make_scipy_solver(method: MethodName, *, rtol: float, atol: float) -> Solver
     overhead of densely sampling the solution.
     """
 
-    def solver(system: ThreeBodySystem) -> Solution:
+    def solver(system: ThreeBodySystem) -> SolveResult | ScipyResult:
         return solve_ivp(
             system.rhs,
             (0.0, system.period),
@@ -104,7 +113,7 @@ def make_cython_solver(
     Python on every evaluation.
     """
 
-    def solver(system: ThreeBodySystem) -> Solution:
+    def solver(system: ThreeBodySystem) -> SolveResult | ScipyResult:
         fun = system.native_rhs() if native_rhs else system.rhs
         return integrators.solve_ivp(
             fun,
@@ -136,34 +145,27 @@ def benchmark_solver(
     if warmup:
         solver(system)  # prime caches / imports; result discarded
 
+    if n_repeats < 1:
+        raise ValueError("n_repeats must be at least 1")
     timings_ms: list[float] = []
-    solution = None
+    solutions = []
     for _ in range(n_repeats):
         start = time.perf_counter()
-        solution = solver(system)
+        solutions.append(solver(system))
         timings_ms.append((time.perf_counter() - start) * 1e3)
+    solution = solutions[-1]
 
-    success = solution is not None and bool(solution.success)
-    nfev = 0 if solution is None else int(solution.nfev)
-
-    if solution is not None and success:
-        y = np.asarray(solution.y)
-        energy_drift = abs(system.energy(y[:, -1]) - system.energy(y[:, 0]))
-        periodicity_error = float(np.linalg.norm(y[:, -1] - system.y0))
-    else:
-        energy_drift = float("nan")
-        periodicity_error = float("nan")
-
-    return BenchmarkResult(
-        label=label,
-        n_repeats=n_repeats,
-        best_ms=min(timings_ms),
-        mean_ms=fmean(timings_ms),
-        stdev_ms=pstdev(timings_ms) if len(timings_ms) > 1 else 0.0,
-        nfev=nfev,
-        energy_drift=energy_drift,
-        periodicity_error=periodicity_error,
-        success=success,
+    best_ms, mean_ms = min(timings_ms), fmean(timings_ms)
+    stdev_ms = pstdev(timings_ms) if len(timings_ms) > 1 else 0.0
+    nfev = int(solution.nfev)
+    if scipy_status(solution) < 0:
+        return BenchmarkFailure(label=label, n_repeats=n_repeats, best_ms=best_ms, mean_ms=mean_ms,
+                                stdev_ms=stdev_ms, nfev=nfev, message=solution.message)
+    y = np.asarray(solution.y)
+    return BenchmarkSuccess(
+        label=label, n_repeats=n_repeats, best_ms=best_ms, mean_ms=mean_ms, stdev_ms=stdev_ms,
+        nfev=nfev, energy_drift=abs(system.energy(y[:, -1]) - system.energy(y[:, 0])),
+        periodicity_error=float(np.linalg.norm(y[:, -1] - system.y0)),
     )
 
 
@@ -215,12 +217,11 @@ def format_table(results: Sequence[BenchmarkResult]) -> str:
     lines = [header, "-" * len(header)]
     for r in results:
         mean_sd = f"{r.mean_ms:.3f}±{r.stdev_ms:.3f}"
-        status = "" if r.success else "  (FAILED)"
-        lines.append(
-            f"{r.label:<{width}}{r.best_ms:>11.3f}{mean_sd:>18}"
-            f"{r.nfev:>8}{r.evals_per_ms:>10.1f}"
-            f"{r.energy_drift:>12.2e}{r.periodicity_error:>13.2e}{status}"
-        )
+        timing = f"{r.label:<{width}}{r.best_ms:>11.3f}{mean_sd:>18}{r.nfev:>8}{r.evals_per_ms:>10.1f}"
+        if isinstance(r, BenchmarkSuccess):
+            lines.append(f"{timing}{r.energy_drift:>12.2e}{r.periodicity_error:>13.2e}")
+        else:
+            lines.append(f"{timing}{'-':>12}{'-':>13}  (FAILED: {r.message})")
     return "\n".join(lines)
 
 
