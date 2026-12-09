@@ -14,9 +14,11 @@ Both rates are measured here against the exact solution (Kepler's equation).
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import MethodName, SolveResult, solve_ivp
+from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.results import SolveResult
+from fast_numerical_integration.testing import scipy_status
 
 ORBIT = 2 * np.pi
 
@@ -27,7 +29,7 @@ def _run(method: MethodName, rtol: float, n_orbits: int = 100,
     t_eval = None if n_samples is None else ORBIT * np.linspace(0, n_orbits, n_samples)
     sol = solve_ivp(p.native(), (0.0, n_orbits * ORBIT), p.y0, method=method,
                     rtol=rtol, atol=rtol * 1e-3, t_eval=t_eval)
-    assert sol.success
+    assert scipy_status(sol) >= 0
     return p, sol
 
 

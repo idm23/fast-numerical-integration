@@ -25,7 +25,7 @@ import pytest
 from fast_numerical_integration import integrators, tableaus
 from fast_numerical_integration.integrators import MethodName, OdeSystem, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
-from fast_numerical_integration.testing import matched_solve_ivp
+from fast_numerical_integration.testing import matched_solve_ivp, scipy_status
 from fast_numerical_integration.three_body import figure_eight_system
 from fast_numerical_integration.types import FloatArray
 
@@ -71,7 +71,7 @@ def test_matches_scipy_step_for_step(method: MethodName, rtol: float, atol: floa
     fun = system.native_rhs() if native else system.rhs
     sol = solve_ivp(fun, t_span, system.y0, method=method, rtol=rtol, atol=atol)
 
-    assert sol.success and sol.status == 0
+    assert scipy_status(sol) >= 0 and scipy_status(sol) == 0
     assert sol.nfev == ref.nfev
     assert sol.t.shape == ref.t.shape
     assert sol.y.shape == ref.y.shape
@@ -85,7 +85,7 @@ def test_exponential_decay_accuracy(method: MethodName) -> None:
     k = 1.7
     y0 = np.array([1.0, -2.0, 0.5])
     sol = solve_ivp(_decay, (0.0, 3.0), y0, method=method, rtol=1e-10, atol=1e-12, args=(k,))
-    assert sol.success
+    assert scipy_status(sol) >= 0
     np.testing.assert_allclose(sol.y[:, -1], y0 * np.exp(-k * 3.0), rtol=1e-7)
 
 
@@ -94,7 +94,7 @@ def test_backward_integration_matches_scipy(method: MethodName) -> None:
     y0 = np.array([1.0, 2.0])
     ref = matched_solve_ivp(_decay, (2.0, -1.0), y0, method=method, rtol=1e-8, atol=1e-10, args=(0.5,))
     sol = solve_ivp(_decay, (2.0, -1.0), y0, method=method, rtol=1e-8, atol=1e-10, args=(0.5,))
-    assert sol.success
+    assert scipy_status(sol) >= 0
     assert sol.nfev == ref.nfev
     assert sol.t[-1] == -1.0
     # Same steps; values agree to well inside the requested rtol=1e-8. Exact
@@ -122,7 +122,7 @@ def test_zero_length_interval_matches_scipy() -> None:
     y0 = np.array([1.0, 2.0])
     ref = matched_solve_ivp(_decay, (1.0, 1.0), y0, args=(1.0,))
     sol = solve_ivp(_decay, (1.0, 1.0), y0, args=(1.0,))
-    assert sol.success
+    assert scipy_status(sol) >= 0
     np.testing.assert_array_equal(sol.t, ref.t)
     np.testing.assert_array_equal(sol.y, ref.y)
 

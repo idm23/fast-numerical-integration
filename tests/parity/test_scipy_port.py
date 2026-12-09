@@ -47,18 +47,21 @@ from fast_numerical_integration.integrators import (
     OdeSolution,
     RhsFunction,
     RungeKutta,
-    SolveResult,
     solve_ivp,
 )
-from fast_numerical_integration.testing import ScipyResult, matched_solve_ivp
+from fast_numerical_integration.results import SolveResult
+from fast_numerical_integration.testing import (
+    ScipyResult,
+    event_states,
+    event_times,
+    expect_success,
+    matched_solve_ivp,
+    scipy_status,
+)
 from fast_numerical_integration.types import FloatArray
 
 if TYPE_CHECKING:
-    from fast_numerical_integration.integrators import (
-        DenseSolveResult,
-        DenseSolveResultWithEvents,
-        SolveResultWithEvents,
-    )
+    from fast_numerical_integration.results import DenseSolveResult, SolveResult
 
 METHODS: list[MethodName] = ["RK23", "RK45", "DOP853"]
 CLASSES: list[type[RungeKutta]] = [RK23, RK45, DOP853]
@@ -116,13 +119,13 @@ class _Options(TypedDict, total=False):
 
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events, dense_output: Literal[True],
-         **options: Unpack[_Options]) -> tuple["DenseSolveResultWithEvents", ScipyResult]: ...
+         **options: Unpack[_Options]) -> tuple["DenseSolveResult", ScipyResult]: ...
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: None = None,
          dense_output: Literal[True], **options: Unpack[_Options]) -> tuple["DenseSolveResult", ScipyResult]: ...
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events, dense_output: bool = False,
-         **options: Unpack[_Options]) -> tuple["SolveResultWithEvents", ScipyResult]: ...
+         **options: Unpack[_Options]) -> tuple["SolveResult", ScipyResult]: ...
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: None = None,
          dense_output: bool = False, **options: Unpack[_Options]) -> tuple[SolveResult, ScipyResult]: ...
@@ -139,18 +142,18 @@ def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events
     ref: ScipyResult = scipy_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
     matched = matched_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
     res = solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
-    assert res.status == ref.status
+    assert scipy_status(res) == ref.status
     assert res.message == ref.message
     assert res.nfev == matched.nfev
     assert res.nfev == pytest.approx(ref.nfev, rel=0.1, abs=12)
     assert np.shape(res.t) == np.shape(matched.t) or (np.size(res.t) == 0 and len(matched.t) == 0)
     assert np.shape(res.y) == np.shape(matched.y) or (np.size(res.y) == 0 and len(matched.y) == 0)
     if ref.t_events is None:
-        assert res.t_events is None
+        assert not res.events
     else:
-        assert res.t_events is not None
-        assert [te.shape for te in res.t_events] == [te.shape for te in ref.t_events]
-        for te, te_ref in zip(res.t_events, ref.t_events, strict=True):
+        assert bool(res.events)
+        assert [te.shape for te in event_times(res)] == [te.shape for te in ref.t_events]
+        for te, te_ref in zip(event_times(res), ref.t_events, strict=True):
             assert_allclose(te, te_ref, rtol=1e-6, atol=1e-9)
     return res, ref
 
@@ -203,15 +206,15 @@ def test_duplicate_timestamps(method: MethodName) -> None:
         # trajectory exactly, but DOP853's degree-7 form amplifies round-off
         # (scipy's own DOP853 returns garbage there as well). Check inside the
         # interval instead.
-        t_mid = 0.5 * sol.t_events[0][0]
-        assert_allclose(sol.sol(t_mid), [0.01 * t_mid - 0.5 * 9.80665 * t_mid**2,
+        t_mid = 0.5 * sol.events[0].t[0]
+        assert_allclose(expect_success(sol).sol(t_mid), [0.01 * t_mid - 0.5 * 9.80665 * t_mid**2,
                                          0.01 - 9.80665 * t_mid], rtol=1e-6, atol=1e-10)
     else:
-        assert_allclose(sol.sol(0.01), np.asarray([-0.00039033, -0.08806632]), rtol=1e-5, atol=1e-8)
-    assert_allclose(sol.t_events, np.asarray([[0.00203943]]), rtol=1e-5, atol=1e-8)
-    assert_allclose(sol.y_events, [np.asarray([[0.0, -0.01]])], atol=1e-9)
-    assert sol.success
-    assert_equal(sol.status, 1)
+        assert_allclose(expect_success(sol).sol(0.01), np.asarray([-0.00039033, -0.08806632]), rtol=1e-5, atol=1e-8)
+    assert_allclose(event_times(sol), np.asarray([[0.00203943]]), rtol=1e-5, atol=1e-8)
+    assert_allclose(event_states(sol), [np.asarray([[0.0, -0.01]])], atol=1e-9)
+    assert scipy_status(sol) >= 0
+    assert_equal(scipy_status(sol), 1)
 
 
 def test_integration() -> None:
@@ -225,30 +228,28 @@ def test_integration() -> None:
                       dense_output=True, vectorized=vectorized)
 
         assert_equal(res.t[0], t_span[0])
-        assert_(res.t_events is None)
-        assert_(res.y_events is None)
-        assert_(res.success)
-        assert_equal(res.status, 0)
+        assert_(not res.events)
+        assert_(not res.events)
+        assert_(scipy_status(res) >= 0)
+        assert_equal(scipy_status(res), 0)
         if method == "DOP853":
             assert_(res.nfev < 50)
         else:
             assert_(res.nfev < 40)
-        assert_equal(res.njev, 0)
-        assert_equal(res.nlu, 0)
 
         y_true = sol_rational(res.t)
         e = compute_error(res.y, y_true, rtol, atol)
         assert_(np.all(e < 5))
 
         tc = np.linspace(t_span[0], t_span[-1])
-        e = compute_error(res.sol(tc), sol_rational(tc), rtol, atol)
+        e = compute_error(expect_success(res).sol(tc), sol_rational(tc), rtol, atol)
         assert_(np.all(e < 5))
 
         t_mid = (t_span[0] + t_span[-1]) / 2
-        e = compute_error(res.sol(t_mid), sol_rational(t_mid), rtol, atol)
+        e = compute_error(expect_success(res).sol(t_mid), sol_rational(t_mid), rtol, atol)
         assert_(np.all(e < 5))
 
-        assert_allclose(res.sol(res.t), res.y, rtol=1e-15, atol=1e-15)
+        assert_allclose(expect_success(res).sol(res.t), res.y, rtol=1e-15, atol=1e-15)
 
 
 def test_integration_jac_warns_like_scipy() -> None:
@@ -282,70 +283,70 @@ def test_events_forward(method: MethodName) -> None:
 
     res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 1)
-    assert_equal(res.t_events[1].size, 1)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_(7.3 < res.t_events[1][0] < 7.7)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert_equal(res.y_events[1].shape, (1, 2))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
-    assert np.isclose(event_rational_2(res.t_events[1][0], res.y_events[1][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 1)
+    assert_equal(res.events[1].t.size, 1)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_(7.3 < res.events[1].t[0] < 7.7)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert_equal(res.events[1].y.shape, (1, 2))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
+    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
 
     event_rational_1.direction = 1
     event_rational_2.direction = 1
     res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 1)
-    assert_equal(res.t_events[1].size, 0)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert_equal(res.y_events[1].shape, (0,))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 1)
+    assert_equal(res.events[1].t.size, 0)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert_equal(res.events[1].y.shape, (0,))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
 
     event_rational_1.direction = -1
     event_rational_2.direction = -1
     res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 0)
-    assert_equal(res.t_events[1].size, 1)
-    assert_(7.3 < res.t_events[1][0] < 7.7)
-    assert_equal(res.y_events[0].shape, (0,))
-    assert_equal(res.y_events[1].shape, (1, 2))
-    assert np.isclose(event_rational_2(res.t_events[1][0], res.y_events[1][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 0)
+    assert_equal(res.events[1].t.size, 1)
+    assert_(7.3 < res.events[1].t[0] < 7.7)
+    assert_equal(res.events[0].y.shape, (0,))
+    assert_equal(res.events[1].y.shape, (1, 2))
+    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
 
     event_rational_1.direction = 0
     event_rational_2.direction = 0
     res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
                   events=(event_rational_1, event_rational_2, event_rational_3),
                   dense_output=True)
-    assert_equal(res.status, 1)
-    assert_equal(res.t_events[0].size, 1)
-    assert_equal(res.t_events[1].size, 0)
-    assert_equal(res.t_events[2].size, 1)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_(7.3 < res.t_events[2][0] < 7.5)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert_equal(res.y_events[1].shape, (0,))
-    assert_equal(res.y_events[2].shape, (1, 2))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
-    assert np.isclose(event_rational_3(res.t_events[2][0], res.y_events[2][0]), 0)
+    assert_equal(scipy_status(res), 1)
+    assert_equal(res.events[0].t.size, 1)
+    assert_equal(res.events[1].t.size, 0)
+    assert_equal(res.events[2].t.size, 1)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_(7.3 < res.events[2].t[0] < 7.5)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert_equal(res.events[1].y.shape, (0,))
+    assert_equal(res.events[2].y.shape, (1, 2))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
+    assert np.isclose(event_rational_3(res.events[2].t[0], res.events[2].y[0]), 0)
 
     res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
                   events=event_rational_1, dense_output=True)
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 1)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 1)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
 
     # Termination by event doesn't break interpolants.
     tc = np.linspace(res.t[0], res.t[-1])
-    e = compute_error(res.sol(tc), sol_rational(tc), 1e-3, 1e-6)
+    e = compute_error(expect_success(res).sol(tc), sol_rational(tc), 1e-3, 1e-6)
     assert_(np.all(e < 5))
-    assert np.allclose(sol_rational(res.t_events[0][0]), res.y_events[0][0], rtol=1e-3, atol=1e-6)
+    assert np.allclose(sol_rational(res.events[0].t[0]), res.events[0].y[0], rtol=1e-3, atol=1e-6)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -354,62 +355,62 @@ def test_events_backward(method: MethodName) -> None:
 
     res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 1)
-    assert_equal(res.t_events[1].size, 1)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_(7.3 < res.t_events[1][0] < 7.7)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert_equal(res.y_events[1].shape, (1, 2))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
-    assert np.isclose(event_rational_2(res.t_events[1][0], res.y_events[1][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 1)
+    assert_equal(res.events[1].t.size, 1)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_(7.3 < res.events[1].t[0] < 7.7)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert_equal(res.events[1].y.shape, (1, 2))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
+    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
 
     event_rational_1.direction = -1
     event_rational_2.direction = -1
     res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 1)
-    assert_equal(res.t_events[1].size, 0)
-    assert_(5.3 < res.t_events[0][0] < 5.7)
-    assert_equal(res.y_events[0].shape, (1, 2))
-    assert_equal(res.y_events[1].shape, (0,))
-    assert np.isclose(event_rational_1(res.t_events[0][0], res.y_events[0][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 1)
+    assert_equal(res.events[1].t.size, 0)
+    assert_(5.3 < res.events[0].t[0] < 5.7)
+    assert_equal(res.events[0].y.shape, (1, 2))
+    assert_equal(res.events[1].y.shape, (0,))
+    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
 
     event_rational_1.direction = 1
     event_rational_2.direction = 1
     res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
                   events=(event_rational_1, event_rational_2))
-    assert_equal(res.status, 0)
-    assert_equal(res.t_events[0].size, 0)
-    assert_equal(res.t_events[1].size, 1)
-    assert_(7.3 < res.t_events[1][0] < 7.7)
-    assert_equal(res.y_events[0].shape, (0,))
-    assert_equal(res.y_events[1].shape, (1, 2))
-    assert np.isclose(event_rational_2(res.t_events[1][0], res.y_events[1][0]), 0)
+    assert_equal(scipy_status(res), 0)
+    assert_equal(res.events[0].t.size, 0)
+    assert_equal(res.events[1].t.size, 1)
+    assert_(7.3 < res.events[1].t[0] < 7.7)
+    assert_equal(res.events[0].y.shape, (0,))
+    assert_equal(res.events[1].y.shape, (1, 2))
+    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
 
     event_rational_1.direction = 0
     event_rational_2.direction = 0
     res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
                   events=(event_rational_1, event_rational_2, event_rational_3),
                   dense_output=True)
-    assert_equal(res.status, 1)
-    assert_equal(res.t_events[0].size, 0)
-    assert_equal(res.t_events[1].size, 1)
-    assert_equal(res.t_events[2].size, 1)
-    assert_(7.3 < res.t_events[1][0] < 7.7)
-    assert_(7.3 < res.t_events[2][0] < 7.5)
-    assert_equal(res.y_events[0].shape, (0,))
-    assert_equal(res.y_events[1].shape, (1, 2))
-    assert_equal(res.y_events[2].shape, (1, 2))
-    assert np.isclose(event_rational_2(res.t_events[1][0], res.y_events[1][0]), 0)
-    assert np.isclose(event_rational_3(res.t_events[2][0], res.y_events[2][0]), 0)
+    assert_equal(scipy_status(res), 1)
+    assert_equal(res.events[0].t.size, 0)
+    assert_equal(res.events[1].t.size, 1)
+    assert_equal(res.events[2].t.size, 1)
+    assert_(7.3 < res.events[1].t[0] < 7.7)
+    assert_(7.3 < res.events[2].t[0] < 7.5)
+    assert_equal(res.events[0].y.shape, (0,))
+    assert_equal(res.events[1].y.shape, (1, 2))
+    assert_equal(res.events[2].y.shape, (1, 2))
+    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
+    assert np.isclose(event_rational_3(res.events[2].t[0], res.events[2].y[0]), 0)
 
     tc = np.linspace(res.t[-1], res.t[0])
-    e = compute_error(res.sol(tc), sol_rational(tc), 1e-3, 1e-6)
+    e = compute_error(expect_success(res).sol(tc), sol_rational(tc), 1e-3, 1e-6)
     assert_(np.all(e < 5))
-    assert np.allclose(sol_rational(res.t_events[1][0]), res.y_events[1][0], rtol=1e-3, atol=1e-6)
-    assert np.allclose(sol_rational(res.t_events[2][0]), res.y_events[2][0], rtol=1e-3, atol=1e-6)
+    assert np.allclose(sol_rational(res.events[1].t[0]), res.events[1].y[0], rtol=1e-3, atol=1e-6)
+    assert np.allclose(sol_rational(res.events[2].t[0]), res.events[2].y[0], rtol=1e-3, atol=1e-6)
 
 
 def _get_harmonic_oscillator() -> tuple[Callable[[float, FloatArray], list[float]], Event[[]]]:
@@ -427,9 +428,9 @@ def test_event_terminal_integer(n_events: int) -> None:
     f, event = _get_harmonic_oscillator()
     event.terminal = n_events
     res, _ = both(f, (0, 100), [1, 0], events=event)
-    assert len(res.t_events[0]) == n_events
-    assert len(res.y_events[0]) == n_events
-    assert_allclose(res.y_events[0][:, 0], 0, atol=1e-14)
+    assert len(res.events[0].t) == n_events
+    assert len(res.events[0].y) == n_events
+    assert_allclose(res.events[0].y[:, 0], 0, atol=1e-14)
 
 
 def test_event_terminal_iv() -> None:
@@ -440,7 +441,7 @@ def test_event_terminal_iv() -> None:
     res, _ = both(*args, events=event)
     event.terminal = 0
     ref, _ = both(*args, events=event)
-    assert_allclose(res.t_events, ref.t_events)
+    assert_allclose(event_times(res), event_times(ref))
 
     message = "The `terminal` attribute..."
     event.terminal = -1
@@ -462,16 +463,16 @@ def test_max_step(method: type[RungeKutta]) -> None:
         assert_equal(res.t[0], t_span[0])
         assert_equal(res.t[-1], t_span[-1])
         assert_(np.all(np.abs(np.diff(res.t)) <= 0.5 + 1e-15))
-        assert_(res.t_events is None)
-        assert_(res.success)
-        assert_equal(res.status, 0)
+        assert_(not res.events)
+        assert_(scipy_status(res) >= 0)
+        assert_equal(scipy_status(res), 0)
 
         e = compute_error(res.y, sol_rational(res.t), rtol, atol)
         assert_(np.all(e < 5))
         tc = np.linspace(t_span[0], t_span[-1])
-        e = compute_error(res.sol(tc), sol_rational(tc), rtol, atol)
+        e = compute_error(expect_success(res).sol(tc), sol_rational(tc), rtol, atol)
         assert_(np.all(e < 5))
-        assert_allclose(res.sol(res.t), res.y, rtol=1e-15, atol=1e-15)
+        assert_allclose(expect_success(res).sol(res.t), res.y, rtol=1e-15, atol=1e-15)
 
         with assert_raises(ValueError):
             method(fun_rational, t_span[0], y0, t_span[1], max_step=-1)
@@ -498,16 +499,16 @@ def test_first_step(method: type[RungeKutta]) -> None:
         assert_equal(res.t[0], t_span[0])
         assert_equal(res.t[-1], t_span[-1])
         assert_allclose(first_step, np.abs(res.t[1] - 5))
-        assert_(res.t_events is None)
-        assert_(res.success)
-        assert_equal(res.status, 0)
+        assert_(not res.events)
+        assert_(scipy_status(res) >= 0)
+        assert_equal(scipy_status(res), 0)
 
         e = compute_error(res.y, sol_rational(res.t), rtol, atol)
         assert_(np.all(e < 5))
         tc = np.linspace(t_span[0], t_span[-1])
-        e = compute_error(res.sol(tc), sol_rational(tc), rtol, atol)
+        e = compute_error(expect_success(res).sol(tc), sol_rational(tc), rtol, atol)
         assert_(np.all(e < 5))
-        assert_allclose(res.sol(res.t), res.y, rtol=1e-15, atol=1e-15)
+        assert_allclose(expect_success(res).sol(res.t), res.y, rtol=1e-15, atol=1e-15)
 
         with assert_raises(ValueError):
             method(fun_rational, t_span[0], y0, t_span[1], first_step=-1)
@@ -523,9 +524,9 @@ def test_t_eval() -> None:
         t_eval = np.linspace(t_span[0], t_span[1], 10)
         res, _ = both(fun_rational, t_span, y0, rtol=rtol, atol=atol, t_eval=t_eval)
         assert_equal(res.t, t_eval)
-        assert_(res.t_events is None)
-        assert_(res.success)
-        assert_equal(res.status, 0)
+        assert_(not res.events)
+        assert_(scipy_status(res) >= 0)
+        assert_equal(scipy_status(res), 0)
         e = compute_error(res.y, sol_rational(res.t), rtol, atol)
         assert_(np.all(e < 5))
 
@@ -535,9 +536,9 @@ def test_t_eval() -> None:
                            ([5, 1], [4.99, 3, 1.5, 1.1, 1.01])]:
         res, _ = both(fun_rational, t_span, y0, rtol=rtol, atol=atol, t_eval=t_eval)
         assert_equal(res.t, t_eval)
-        assert_(res.t_events is None)
-        assert_(res.success)
-        assert_equal(res.status, 0)
+        assert_(not res.events)
+        assert_(scipy_status(res) >= 0)
+        assert_equal(scipy_status(res), 0)
         e = compute_error(res.y, sol_rational(res.t), rtol, atol)
         assert_(np.all(e < 5))
 
@@ -554,15 +555,15 @@ def test_t_eval_dense_output() -> None:
     res, _ = both(fun_rational, t_span, y0, rtol=rtol, atol=atol, t_eval=t_eval)
     res_d, _ = both(fun_rational, t_span, y0, rtol=rtol, atol=atol, t_eval=t_eval, dense_output=True)
     assert_equal(res.t, t_eval)
-    assert_(res.t_events is None)
-    assert_(res.success)
-    assert_equal(res.status, 0)
+    assert_(not res.events)
+    assert_(scipy_status(res) >= 0)
+    assert_equal(scipy_status(res), 0)
 
     assert_equal(res.t, res_d.t)
     assert_equal(res.y, res_d.y)
-    assert_(res_d.t_events is None)
-    assert_(res_d.success)
-    assert_equal(res_d.status, 0)
+    assert_(not res_d.events)
+    assert_(scipy_status(res_d) >= 0)
+    assert_equal(scipy_status(res_d), 0)
 
     e = compute_error(res.y, sol_rational(res.t), rtol, atol)
     assert_(np.all(e < 5))
@@ -578,22 +579,22 @@ def test_t_eval_early_event(method: MethodName) -> None:
     t_eval = np.linspace(7.5, 9, 16)
     res, ref = both(fun_rational, [5, 9], [1 / 3, 2 / 9], rtol=1e-3, atol=1e-6,
                     method=method, t_eval=t_eval, events=early_event)
-    assert res.success
+    assert scipy_status(res) >= 0
     assert res.message == "A termination event occurred."
-    assert res.status == 1
+    assert scipy_status(res) == 1
     # Adapted: scipy returns empty *lists* here (`not res.t`); we return empty arrays.
     assert not ref.t and not ref.y
     assert res.t.size == 0 and res.y.size == 0
-    assert len(res.t_events) == 1
-    assert res.t_events[0].size == 1
-    assert res.t_events[0][0] == 7
+    assert len(event_times(res)) == 1
+    assert res.events[0].t.size == 1
+    assert res.events[0].t[0] == 7
 
 
 def test_no_integration() -> None:
     for method in METHODS:
         sol, _ = both(lambda t, y: -y, [4, 4], [2, 3], method=method, dense_output=True)
-        assert_equal(sol.sol(4), [2, 3])
-        assert_equal(sol.sol([4, 5, 6]), [[2, 2, 2], [3, 3, 3]])
+        assert_equal(expect_success(sol).sol(4), [2, 3])
+        assert_equal(expect_success(sol).sol([4, 5, 6]), [[2, 2, 2], [3, 3, 3]])
 
 
 def test_no_integration_class() -> None:
@@ -620,7 +621,7 @@ def test_empty() -> None:
     y0 = np.zeros((0,))
     for t_span in ([0, 10], [0, np.inf]):
         for method in METHODS:
-            sol = assert_no_warnings(solve_ivp, fun, t_span, y0, method=method, dense_output=True)
+            sol = expect_success(assert_no_warnings(solve_ivp, fun, t_span, y0, method=method, dense_output=True))
             assert_equal(sol.sol(10), np.zeros((0,)))
             assert_equal(sol.sol([1, 2, 3]), np.zeros((0, 3)))
 
@@ -735,13 +736,13 @@ def test_args() -> None:
                   dense_output=True, args=(omega, k, zfinal), method="DOP853",
                   rtol=1e-10, atol=1e-13)
 
-    x0events_t, y0events_t, zfinalevents_t = sol.t_events
+    x0events_t, y0events_t, zfinalevents_t = event_times(sol)
     assert_allclose(x0events_t, [0.5 * np.pi, 1.5 * np.pi])
     assert_allclose(y0events_t, [0.25 * np.pi, 1.25 * np.pi])
     assert_allclose(zfinalevents_t, [tfinal])
 
     t = np.linspace(0, zfinalevents_t[0], 250)
-    w = sol.sol(t)
+    w = expect_success(sol).sol(t)
     # atol 1e-12 -> 5e-10: scipy's tolerances were set for Radau. DOP853 (in
     # scipy too: identical 2.9e-9 relative miss) is ~1.5e-10 off near the zero
     # crossings of sin/cos, where rtol is meaningless.
@@ -751,9 +752,9 @@ def test_args() -> None:
     # 4.05e-8 relative error here (the 1e-9 bound was set for Radau).
     assert_allclose(w[2], 1 / (((1 - z0) / z0) * np.exp(-k * t) + 1), rtol=1e-7, atol=1e-12)
 
-    x0events = sol.sol(x0events_t)
-    y0events = sol.sol(y0events_t)
-    zfinalevents = sol.sol(zfinalevents_t)
+    x0events = expect_success(sol).sol(x0events_t)
+    y0events = expect_success(sol).sol(y0events_t)
+    zfinalevents = expect_success(sol).sol(zfinalevents_t)
     assert_allclose(x0events[0], np.zeros_like(x0events[0]), atol=5e-14)
     assert_allclose(x0events[1], np.ones_like(x0events[1]))
     assert_allclose(y0events[0], np.ones_like(y0events[0]))
@@ -778,8 +779,8 @@ def test_array_rtol() -> None:
 @pytest.mark.parametrize("method", METHODS)
 def test_integration_zero_rhs(method: MethodName) -> None:
     result, _ = both(fun_zero, [0, 10], np.ones(3), method=method)
-    assert_(result.success)
-    assert_equal(result.status, 0)
+    assert_(scipy_status(result) >= 0)
+    assert_equal(scipy_status(result), 0)
     assert_allclose(result.y, 1.0, rtol=1e-15)
 
 
@@ -808,7 +809,7 @@ def test_zero_interval(method: MethodName) -> None:
         return 2 * y
 
     res, _ = both(f, (0.0, 0.0), np.array([1.0]), method=method)
-    assert res.success
+    assert scipy_status(res) >= 0
     assert_allclose(res.y[0, -1], 1.0)
 
 
@@ -822,7 +823,7 @@ def test_tbound_respected_small_interval(method: MethodName) -> None:
         return 2 * y
 
     res, _ = both(f, (0.0, small), np.array([1]), method=method)
-    assert res.success
+    assert scipy_status(res) >= 0
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -841,7 +842,7 @@ def test_tbound_respected_larger_interval(method: MethodName) -> None:
 
     result, _ = both(func, (-17, 2), y0=np.array([1, -11]), method=method, max_step=0.03,
                      vectorized=False, t_eval=None, atol=1e-8, rtol=1e-5)
-    assert result.success
+    assert scipy_status(result) >= 0
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -854,7 +855,7 @@ def test_tbound_respected_oscillator(method: MethodName) -> None:
     init_state = np.array([134.08298555, 138.82348612, 100.0, 0.0])
     result, _ = both(reactions_func, (100.0, 200.0), init_state.copy(), method=method,
                      dense_output=True, max_step=100.0)
-    assert result.success
+    assert scipy_status(result) >= 0
 
 
 @pytest.mark.parametrize("cls", CLASSES)

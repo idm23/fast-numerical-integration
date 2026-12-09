@@ -12,6 +12,7 @@ import pytest
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import Lorenz
+from fast_numerical_integration.testing import scipy_status
 
 LYAPUNOV = 0.906
 
@@ -43,7 +44,7 @@ def test_error_stays_inside_the_lyapunov_envelope(method: MethodName, rtol: floa
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853"])
 def test_stays_on_the_attractor(method: MethodName) -> None:
     sol = solve_ivp(Lorenz(), (0.0, 200.0), [-8.0, 8.0, 27.0], method=method, rtol=1e-6, atol=1e-9)
-    assert sol.success
+    assert scipy_status(sol) >= 0
     x, y, z = sol.y[:, sol.t > 1.0]
     # Bounding box of the Lorenz attractor (rho=28).
     assert np.abs(x).max() < 25 and np.abs(y).max() < 30 and z.min() > 0 and z.max() < 55

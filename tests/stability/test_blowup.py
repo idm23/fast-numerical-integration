@@ -22,7 +22,7 @@ import pytest
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import Quadratic
-from fast_numerical_integration.testing import matched_solve_ivp
+from fast_numerical_integration.testing import matched_solve_ivp, scipy_status
 from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
@@ -32,8 +32,8 @@ METHODS = ("RK23", "RK45", "DOP853")
 @pytest.mark.parametrize("rtol", [1e-3, 1e-6, 1e-10])
 def test_fails_cleanly_at_the_singularity(method: MethodName, rtol: float) -> None:
     sol = solve_ivp(Quadratic(), (0.0, 2.0), [1.0], method=method, rtol=rtol, atol=rtol * 1e-3)
-    assert not sol.success
-    assert sol.status == -1
+    assert scipy_status(sol) < 0
+    assert scipy_status(sol) == -1
     assert "step size" in sol.message
     t_stop = sol.t[-1]
     assert abs(t_stop - 1.0) < 10 * rtol
@@ -49,7 +49,7 @@ def test_stops_where_scipy_stops(method: MethodName) -> None:
     kw: MethodOptions = {"method": method, "rtol": 1e-8, "atol": 1e-11}
     ref = matched_solve_ivp(p.rhs, p.t_span, p.y0, **kw)
     sol = solve_ivp(p.native(), p.t_span, p.y0, **kw)
-    assert sol.status == ref.status == -1
+    assert scipy_status(sol) == ref.status == -1
     assert sol.message == ref.message
     assert sol.nfev == ref.nfev
     assert sol.t[-1] == pytest.approx(ref.t[-1], rel=1e-9)
@@ -62,5 +62,5 @@ def test_terminal_event_catches_the_blowup_first(method: MethodName) -> None:
 
     guard = ComponentCrossing(0, 1e6, terminal=True)
     sol = solve_ivp(Quadratic(), (0.0, 2.0), [1.0], method=method, rtol=1e-10, atol=1e-12, events=guard)
-    assert sol.status == 1
-    assert sol.t_events[0][0] == pytest.approx(1.0 - 1e-6, rel=1e-8)
+    assert scipy_status(sol) == 1
+    assert sol.events[0].t[0] == pytest.approx(1.0 - 1e-6, rel=1e-8)

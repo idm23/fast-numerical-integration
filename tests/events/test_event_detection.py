@@ -19,13 +19,14 @@ from fast_numerical_integration.integrators import (
     EventDetection,
     MethodName,
     ScaleComponent,
-    SolveResult,
     integrate,
     integrate_hybrid,
     solve_hybrid,
     solve_ivp,
 )
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.results import SolveResult
+from fast_numerical_integration.testing import event_times, expect_success, scipy_status
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
@@ -59,7 +60,7 @@ def _keep(e: float, t: float, y: FloatArray) -> FloatArray:
 def test_scipy_misses_both_roots_of_a_pair_in_one_step(method: MethodName) -> None:
     """The baseline: a pair inside one step, with no other event, is unseen."""
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method, events=_pair(4, 8), first_step=10.0)
-    assert res.nfev < 30 and res.t_events[0].size == 0
+    assert res.nfev < 30 and res.events[0].t.size == 0
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -68,11 +69,11 @@ def test_a_root_splits_the_step_for_other_events(method: MethodName) -> None:
     invisible at the step ends, is found on both pieces, in time order."""
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(6), _pair(4, 8)], first_step=10.0)
-    np.testing.assert_allclose(res.t_events[0], [6.0], rtol=1e-14)
-    np.testing.assert_allclose(res.t_events[1], [4.0, 8.0], rtol=1e-14)
+    np.testing.assert_allclose(res.events[0].t, [6.0], rtol=1e-14)
+    np.testing.assert_allclose(res.events[1].t, [4.0, 8.0], rtol=1e-14)
     out = integrate(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(6), _pair(4, 8)], first_step=10.0)
-    np.testing.assert_array_equal(out.t_events[1], res.t_events[1])
+    np.testing.assert_array_equal(out.events[1].t, res.events[1].t)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -81,10 +82,10 @@ def test_hidden_terminal_root_before_another_root_ends_the_step(method: MethodNa
     root at 6: the integration stops at 4, and the event at 6 never happens."""
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(6), _pair(4, 8, terminal=True)], first_step=10.0)
-    assert res.status == 1
+    assert scipy_status(res) == 1
     assert res.t[-1] == pytest.approx(4.0, rel=1e-14)
-    assert res.t_events[0].size == 0
-    np.testing.assert_allclose(res.t_events[1], [4.0], rtol=1e-14)
+    assert res.events[0].t.size == 0
+    np.testing.assert_allclose(res.events[1].t, [4.0], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -95,25 +96,25 @@ def test_crossing_before_a_reset_is_not_lost(method: MethodName) -> None:
     for driver in (solve_hybrid, integrate_hybrid):
         res = driver(unit_drift, (0, 10), [0.0], [_at(6, terminal=True), _pair(4, 8)], _keep,
                      method=method, first_step=10.0)
-        assert res.status == 0
-        np.testing.assert_allclose(res.t_resets, [6.0], rtol=1e-14)
-        np.testing.assert_allclose(res.t_events[1], [4.0, 8.0], rtol=1e-14)
+        assert scipy_status(res) == 0
+        np.testing.assert_allclose(res.resets.t, [6.0], rtol=1e-14)
+        np.testing.assert_allclose(res.events[1].t, [4.0, 8.0], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_direction_applies_to_split_pieces(method: MethodName) -> None:
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(6), _pair(4, 8, direction=1)], first_step=10.0)
-    np.testing.assert_allclose(res.t_events[1], [8.0], rtol=1e-14)
+    np.testing.assert_allclose(res.events[1].t, [8.0], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_simultaneous_roots_are_reported_in_index_order(method: MethodName) -> None:
     res = integrate(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(5), _at(5), _pair(3, 7)], first_step=10.0)
-    np.testing.assert_allclose(res.t_events[0], [5.0])
-    np.testing.assert_allclose(res.t_events[1], [5.0])
-    np.testing.assert_allclose(res.t_events[2], [3.0, 7.0], rtol=1e-14)
+    np.testing.assert_allclose(res.events[0].t, [5.0])
+    np.testing.assert_allclose(res.events[1].t, [5.0])
+    np.testing.assert_allclose(res.events[2].t, [3.0, 7.0], rtol=1e-14)
 
 
 # --- event_detection="interior" -------------------------------------------------------------------
@@ -123,7 +124,7 @@ def test_interior_points_find_a_pair_in_one_step(method: MethodName) -> None:
     for driver in (solve_ivp, integrate):
         res = driver(unit_drift, (0, 10), [0.0], method=method, events=_pair(4, 8),
                      event_detection="interior", n_interior=1, first_step=10.0)
-        np.testing.assert_allclose(res.t_events[0], [4.0, 8.0], rtol=1e-14)
+        np.testing.assert_allclose(res.events[0].t, [4.0, 8.0], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -133,24 +134,24 @@ def test_interior_points_resolve_pairs_down_to_their_spacing(method: MethodName)
     pair = _pair(4.4, 4.6)
     kw: MethodOptions = {"method": method, "first_step": 10.0}
     res = solve_ivp(unit_drift, (0, 10), [0.0], events=pair, event_detection="interior", n_interior=4, **kw)
-    assert res.t_events[0].size == 0
+    assert res.events[0].t.size == 0
     res = solve_ivp(unit_drift, (0, 10), [0.0], events=pair, event_detection="interior", n_interior=19,
                     **kw)   # a point at 4.5
-    np.testing.assert_allclose(res.t_events[0], [4.4, 4.6], rtol=1e-14)
+    np.testing.assert_allclose(res.events[0].t, [4.4, 4.6], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_interior_backward_in_time(method: MethodName) -> None:
     res = solve_ivp(unit_drift, (10, 0), [10.0], method=method, events=_pair(4, 8),
                     event_detection="interior", first_step=10.0)
-    np.testing.assert_allclose(res.t_events[0], [8.0, 4.0], rtol=1e-14)
+    np.testing.assert_allclose(res.events[0].t, [8.0, 4.0], rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_interior_terminal_pair_stops_at_the_first_root(method: MethodName) -> None:
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=_pair(4, 8, terminal=True), event_detection="interior", first_step=10.0)
-    assert res.status == 1 and res.t[-1] == pytest.approx(4.0, rel=1e-14)
+    assert scipy_status(res) == 1 and res.t[-1] == pytest.approx(4.0, rel=1e-14)
 
 
 def test_interior_cost() -> None:
@@ -181,8 +182,8 @@ def test_interior_agrees_with_endpoints_on_the_bouncing_ball() -> None:
                             event_detection=event_detection, n_interior=n_interior)
 
     a, b = run("endpoints"), run("interior", n_interior=8)
-    assert a.t_resets.size == b.t_resets.size > 5
-    np.testing.assert_allclose(b.t_resets, a.t_resets, rtol=1e-12)
+    assert a.resets.t.size == b.resets.t.size > 5
+    np.testing.assert_allclose(b.resets.t, a.resets.t, rtol=1e-12)
 
 
 def test_validation() -> None:
@@ -201,7 +202,7 @@ def test_roots_on_test_points_are_reported_once(method: MethodName) -> None:
     for span, y0, expected in (((0, 10), 0.0, [4.0, 8.0]), ((10, 0), 10.0, [8.0, 4.0])):
         res = solve_ivp(unit_drift, span, [y0], method=method, events=_pair(4, 8),
                         event_detection="interior", n_interior=4, first_step=10.0)
-        np.testing.assert_allclose(res.t_events[0], expected, rtol=1e-14)
+        np.testing.assert_allclose(res.events[0].t, expected, rtol=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -219,10 +220,10 @@ def test_interior_roots_are_true_roots_and_extend_endpoint_roots(method: MethodN
     evs = [_at(c) for c in levels]
     kw: MethodOptions = {"method": method, "rtol": 1e-3, "atol": 1e-6}
     a = solve_ivp(osc, (0, 40), [1.0, 0.0], events=evs, dense_output=True, **kw)
-    b = solve_ivp(osc, (0, 40), [1.0, 0.0], events=evs, dense_output=True, event_detection="interior",
-                  n_interior=6, **kw)
+    b = expect_success(solve_ivp(osc, (0, 40), [1.0, 0.0], events=evs, dense_output=True, event_detection="interior",
+                  n_interior=6, **kw))
     found_more = False
-    for c, ta, tb in zip(levels, a.t_events, b.t_events, strict=True):
+    for c, ta, tb in zip(levels, event_times(a), event_times(b), strict=True):
         assert np.all(np.diff(tb) > 0)
         np.testing.assert_allclose(b.sol(tb)[0], c, atol=1e-12)
         assert all(np.min(np.abs(tb - x)) < 1e-12 for x in ta)

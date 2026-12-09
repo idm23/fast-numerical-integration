@@ -14,7 +14,7 @@ from scipy.integrate import solve_ivp as scipy_solve_ivp
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
-from fast_numerical_integration.testing import scipy_with_our_summation_order
+from fast_numerical_integration.testing import scipy_status, scipy_with_our_summation_order
 from fast_numerical_integration.types import MethodOptions
 
 METHODS = ("RK23", "RK45", "DOP853")
@@ -23,7 +23,7 @@ METHODS = ("RK23", "RK45", "DOP853")
 def _nfev(name: str, method: MethodName, rtol: float) -> int:
     p = catalog.get(name)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)
-    assert sol.success
+    assert scipy_status(sol) >= 0
     return sol.nfev
 
 
@@ -114,11 +114,11 @@ def test_rk45_loose_tolerance_instability_on_robertson_matches_scipy() -> None:
                 assert p.t_span[0] < r.t[onset] < p.t_span[1]
                 # Mass is still conserved to round-off relative to the excursion.
                 assert np.max(np.abs(r.y.sum(axis=0) - 1.0)) < 1e-13 * y.max() * r.t.size
-                assert r.status in (-1, 0)
+                assert scipy_status(r) in (-1, 0)
     assert unstable["ours"] > 0 and unstable["scipy"] > 0, unstable
 
     for method in ("RK23", "DOP853"):
         clean = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=1e-3, atol=1e-6)
-        assert clean.success and np.abs(clean.y).max() < 1.5
+        assert scipy_status(clean) >= 0 and np.abs(clean.y).max() < 1.5
     tight = solve_ivp(p.native(), p.t_span, p.y0, method="RK45", rtol=1e-6, atol=1e-9)
-    assert tight.success and np.abs(tight.y).max() < 1.5
+    assert scipy_status(tight) >= 0 and np.abs(tight.y).max() < 1.5

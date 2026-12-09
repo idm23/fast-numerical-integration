@@ -31,11 +31,11 @@ from fast_numerical_integration.integrators import (
     solve_ivp,
 )
 from fast_numerical_integration.problems.native import LinearSystem, TimeEvent
-from fast_numerical_integration.testing import ScipyResult, matched_solve_ivp
+from fast_numerical_integration.testing import ScipyResult, event_times, expect_success, matched_solve_ivp, scipy_status
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
 if TYPE_CHECKING:
-    from fast_numerical_integration.integrators import DenseSolveResultWithEvents, SolveResultWithEvents
+    from fast_numerical_integration.results import DenseSolveResult, SolveResult
 
 METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
@@ -60,21 +60,21 @@ def _time_event(t_e: float, terminal: bool | int = False, direction: float = 0.0
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events,
          dense_output: Literal[True], t_eval: npt.ArrayLike | None = None,
-         **options: Unpack[MethodOptions]) -> tuple["DenseSolveResultWithEvents", ScipyResult]: ...
+         **options: Unpack[MethodOptions]) -> tuple["DenseSolveResult", ScipyResult]: ...
 @overload
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events,
          dense_output: bool = False, t_eval: npt.ArrayLike | None = None,
-         **options: Unpack[MethodOptions]) -> tuple["SolveResultWithEvents", ScipyResult]: ...
+         **options: Unpack[MethodOptions]) -> tuple["SolveResult", ScipyResult]: ...
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events,
          dense_output: bool = False, t_eval: npt.ArrayLike | None = None,
-         **options: Unpack[MethodOptions]) -> tuple["SolveResultWithEvents", ScipyResult]:
+         **options: Unpack[MethodOptions]) -> tuple["SolveResult", ScipyResult]:
     ref = matched_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, t_eval=t_eval, **options)
     res = solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, t_eval=t_eval, **options)
-    assert res.status == ref.status
+    assert scipy_status(res) == ref.status
     assert res.nfev == ref.nfev
     assert ref.t_events is not None
-    assert [t.size for t in res.t_events] == [t.size for t in ref.t_events]
-    for a, b in zip(res.t_events, ref.t_events, strict=True):
+    assert [t.size for t in event_times(res)] == [t.size for t in ref.t_events]
+    for a, b in zip(event_times(res), ref.t_events, strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-14)
     return res, ref
 
@@ -86,25 +86,25 @@ def test_event_exactly_at_t0(method: MethodName) -> None:
     # g(t0) = 0 and g increasing: scipy's rule (g <= 0 <= g_new) reports t0.
     res, _ = both(unit_drift, (0.0, 2.0), [0.0], method=method,
                   events=_event(lambda t, y: y[0]))
-    np.testing.assert_array_equal(res.t_events[0], [0.0])
+    np.testing.assert_array_equal(res.events[0].t, [0.0])
     # With direction = -1 the same zero at t0 is not a crossing.
     res, _ = both(unit_drift, (0.0, 2.0), [0.0], method=method,
                   events=_event(lambda t, y: y[0], direction=-1))
-    assert res.t_events[0].size == 0
+    assert res.events[0].t.size == 0
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_event_exactly_at_t_end(method: MethodName) -> None:
     res, _ = both(zero_rhs, (0.0, 2.0), [1.0], method=method, events=_time_event(2.0))
-    np.testing.assert_array_equal(res.t_events[0], [2.0])
+    np.testing.assert_array_equal(res.events[0].t, [2.0])
     native = solve_ivp(zero_rhs, (0.0, 2.0), [1.0], method=method, events=TimeEvent(2.0))
-    np.testing.assert_array_equal(native.t_events[0], [2.0])
+    np.testing.assert_array_equal(native.events[0].t, [2.0])
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_terminal_event_exactly_at_t_end(method: MethodName) -> None:
     res, _ = both(zero_rhs, (0.0, 2.0), [1.0], method=method, events=_time_event(2.0, terminal=True))
-    assert res.status == 1
+    assert scipy_status(res) == 1
     assert res.t[-1] == 2.0
 
 
@@ -122,14 +122,14 @@ def test_simultaneous_events_ordered_and_truncated_at_terminal(method: MethodNam
     the 0.7 root comes after termination and must be dropped."""
     evs = [_time_event(0.7), _time_event(0.6, terminal=True), _time_event(0.5)]
     res, _ = both(zero_rhs, BIG_STEP_SPAN, BIG_STEP_Y0, method=method, events=evs)
-    assert res.status == 1
-    assert res.t_events[0].size == 0
-    np.testing.assert_allclose(res.t_events[1], [0.6])
-    np.testing.assert_allclose(res.t_events[2], [0.5])
+    assert scipy_status(res) == 1
+    assert res.events[0].t.size == 0
+    np.testing.assert_allclose(res.events[1].t, [0.6])
+    np.testing.assert_allclose(res.events[2].t, [0.5])
     assert res.t[-1] == pytest.approx(0.6)
     native = solve_ivp(zero_rhs, BIG_STEP_SPAN, BIG_STEP_Y0, method=method,
                        events=[TimeEvent(0.7), TimeEvent(0.6, terminal=True), TimeEvent(0.5)])
-    for a, b in zip(native.t_events, res.t_events, strict=True):
+    for a, b in zip(event_times(native), event_times(res), strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-15)
 
 
@@ -137,10 +137,10 @@ def test_simultaneous_events_ordered_and_truncated_at_terminal(method: MethodNam
 def test_simultaneous_events_backward(method: MethodName) -> None:
     evs = [_time_event(-0.7), _time_event(-0.6, terminal=True), _time_event(-0.5)]
     res, _ = both(zero_rhs, (0.0, -10.0), [1.0], method=method, events=evs)
-    assert res.status == 1
-    assert res.t_events[0].size == 0
-    np.testing.assert_allclose(res.t_events[1], [-0.6])
-    np.testing.assert_allclose(res.t_events[2], [-0.5])
+    assert scipy_status(res) == 1
+    assert res.events[0].t.size == 0
+    np.testing.assert_allclose(res.events[1].t, [-0.6])
+    np.testing.assert_allclose(res.events[2].t, [-0.5])
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -148,7 +148,7 @@ def test_two_terminal_events_earliest_wins(method: MethodName) -> None:
     evs = [_time_event(0.8, terminal=True), _time_event(0.4, terminal=True)]
     res, _ = both(zero_rhs, (0.0, 10.0), [1.0], method=method, events=evs)
     assert res.t[-1] == pytest.approx(0.4)
-    assert res.t_events[0].size == 0
+    assert res.events[0].t.size == 0
 
 
 # --- limitations shared with scipy ---------------------------------------------------------------
@@ -159,7 +159,7 @@ def test_root_pair_inside_one_step_is_missed(method: MethodName) -> None:
     at both ends, so sign-change detection sees nothing. Same in scipy."""
     res, _ = both(zero_rhs, (0.0, 10.0), [1.0], method=method,
                   events=_event(lambda t, y: (t - 0.5) * (t - 0.6)))
-    assert res.t_events[0].size == 0
+    assert res.events[0].t.size == 0
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -167,15 +167,15 @@ def test_root_pair_found_when_steps_are_limited(method: MethodName) -> None:
     """The fix for the above: cap max_step below the root spacing."""
     res, _ = both(zero_rhs, (0.0, 1.0), [1.0], method=method, max_step=0.05,
                   events=_event(lambda t, y: (t - 0.5) * (t - 0.6)))
-    np.testing.assert_allclose(res.t_events[0], [0.5, 0.6])
+    np.testing.assert_allclose(res.events[0].t, [0.5, 0.6])
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_odd_number_of_roots_in_one_step_reports_one(method: MethodName) -> None:
     g = _event(lambda t, y: (t - 0.4) * (t - 0.5) * (t - 0.6))
     res, _ = both(zero_rhs, (0.0, 10.0), [1.0], method=method, events=g)
-    assert res.t_events[0].size == 1
-    assert np.min(np.abs(res.t_events[0][0] - np.array([0.4, 0.5, 0.6]))) < 1e-12
+    assert res.events[0].t.size == 1
+    assert np.min(np.abs(res.events[0].t[0] - np.array([0.4, 0.5, 0.6]))) < 1e-12
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -183,7 +183,7 @@ def test_grazing_touch_is_missed(method: MethodName) -> None:
     """g = -(t - 1)^2 touches zero at t = 1 without changing sign."""
     res, _ = both(unit_drift, (0.0, 2.0), [0.0], method=method, max_step=0.1,
                   events=_event(lambda t, y: -(t - 1.0) ** 2 - 1e-12))
-    assert res.t_events[0].size == 0
+    assert res.events[0].t.size == 0
 
 
 # --- unusual event functions ------------------------------------------------------------------
@@ -193,14 +193,14 @@ def test_discontinuous_event_function(method: MethodName) -> None:
     """A step function: Brent's method converges onto the jump (y = 0.5 at t = 0.5)."""
     g = _event(lambda t, y: 1.0 if y[0] > 0.5 else -1.0)
     res, _ = both(unit_drift, (0.0, 2.0), [0.0], method=method, events=g)
-    assert res.t_events[0][0] == pytest.approx(0.5, abs=1e-14)
+    assert res.events[0].t[0] == pytest.approx(0.5, abs=1e-14)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_time_event_located_to_machine_precision(method: MethodName) -> None:
     for t_e in (0.1, 1.0 / 3.0, 7.77):
         res = solve_ivp(zero_rhs, (0.0, 10.0), [1.0], method=method, events=TimeEvent(t_e))
-        assert res.t_events[0][0] == pytest.approx(t_e, rel=8 * np.finfo(float).eps)
+        assert res.events[0].t[0] == pytest.approx(t_e, rel=8 * np.finfo(float).eps)
 
 
 # --- many events, direction filters -------------------------------------------------------------
@@ -209,7 +209,7 @@ OSC = np.array([[0.0, 1.0], [-1.0, 0.0]])
 
 
 def _oscillator_crossings(method: MethodName, direction: float, n_periods: int, native: bool,
-                          rtol: float, atol: float) -> "SolveResultWithEvents":
+                          rtol: float, atol: float) -> "SolveResult":
     fun: OdeSystem | RhsFunction
     ev: EventFunction | Event[[]]
     if native:
@@ -233,14 +233,14 @@ def test_direction_filters_on_long_oscillation(method: MethodName, direction: fl
         k = k[k % 2 == 0]
     elif expected_k == "odd":
         k = k[k % 2 == 1]
-    np.testing.assert_allclose(res.t_events[0], k * np.pi, atol=1e-6)
+    np.testing.assert_allclose(res.events[0].t, k * np.pi, atol=1e-6)
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_native_and_python_events_agree_exactly(method: MethodName) -> None:
     a = _oscillator_crossings(method, 0, 20, native=True, rtol=1e-8, atol=1e-10)
     b = _oscillator_crossings(method, 0, 20, native=False, rtol=1e-8, atol=1e-10)
-    np.testing.assert_allclose(a.t_events[0], b.t_events[0], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(a.events[0].t, b.events[0].t, rtol=0, atol=1e-12)
     assert a.nfev == b.nfev
 
 
@@ -258,8 +258,8 @@ def test_backward_direction_semantics_match_scipy(method: MethodName) -> None:
 def test_terminal_count_larger_than_available_crossings(method: MethodName) -> None:
     res, _ = both(lambda t, y: OSC @ y, (0.0, 3 * np.pi + 0.5), [0.0, 1.0], method=method,
                   events=_event(lambda t, y: y[0], terminal=10))
-    assert res.status == 0
-    assert res.t_events[0].size == 4
+    assert scipy_status(res) == 0
+    assert res.events[0].t.size == 4
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -270,10 +270,10 @@ def test_event_with_t_eval_and_dense_output_after_termination(method: MethodName
     res, ref = both(lambda t, y: OSC @ y, (0.0, 10.0), [0.0, 1.0], method=method, t_eval=t_eval,
                     dense_output=True, rtol=1e-9, atol=1e-12,
                     events=_event(lambda t, y: y[0], terminal=3))
-    t_stop = res.t_events[0][-1]
+    t_stop = res.events[0].t[-1]
     assert t_stop == pytest.approx(2 * np.pi, abs=1e-7)
     assert res.t.max() <= t_stop
-    np.testing.assert_allclose(res.sol(res.t_events[0]), res.y_events[0].T, atol=1e-12)
+    np.testing.assert_allclose(expect_success(res).sol(res.events[0].t), res.events[0].y.T, atol=1e-12)
     np.testing.assert_array_equal(res.t, ref.t)
 
 
@@ -299,5 +299,5 @@ def test_root_within_rounding_of_a_step_end(method: MethodName) -> None:
 
     sol = solve_ivp(unit_drift, (0.0, 1.0), [0.0], method=method, rtol=1e-6, atol=1e-9,
                     events=[event])
-    assert sol.status == 0
-    assert sol.t_events[0].tolist() == [t_end]
+    assert scipy_status(sol) == 0
+    assert sol.events[0].t.tolist() == [t_end]

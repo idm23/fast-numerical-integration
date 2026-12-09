@@ -27,15 +27,29 @@ from fast_numerical_integration.integrators import (
     EventFunction,
     MethodName,
     OdeSolution,
-    SolveResult,
     solve_ivp,
 )
-from fast_numerical_integration.testing import ScipyResult, matched_solve_ivp
+from fast_numerical_integration.results import (
+    DenseSolveSuccess,
+    FailureReason,
+    SolveFailure,
+    SolveResult,
+    SolveSuccess,
+    Stop,
+)
+from fast_numerical_integration.testing import (
+    ScipyResult,
+    event_states,
+    event_times,
+    expect_success,
+    matched_solve_ivp,
+    scipy_status,
+)
 from fast_numerical_integration.three_body import ThreeBodySystem, figure_eight_system
 from fast_numerical_integration.types import FloatArray, MethodOptions, Options
 
 if TYPE_CHECKING:
-    from fast_numerical_integration.integrators import SolveResultWithEvents
+    from fast_numerical_integration.results import SolveResult
 
 METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 TOL: Options = {"rtol": 1e-9, "atol": 1e-11}
@@ -62,12 +76,12 @@ def test_t_eval_matches_scipy(system: ThreeBodySystem, method: MethodName, backw
     span = _spans(system)[backward]
     t_eval = np.linspace(span[0], span[1], 57)
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, t_eval=t_eval, **TOL)
-    sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, t_eval=t_eval, **TOL)
+    sol = expect_success(solve_ivp(system.native_rhs(), span, system.y0, method=method, t_eval=t_eval, **TOL))
     assert sol.nfev == ref.nfev
     np.testing.assert_array_equal(sol.t, ref.t)
     assert sol.y.shape == ref.y.shape == (12, 57)
     _close(sol.y, ref.y)
-    assert sol.sol is None and sol.t_events is None and sol.y_events is None
+    assert not isinstance(sol, DenseSolveSuccess) and not sol.events
 
 
 def test_t_eval_subset_of_interval(system: ThreeBodySystem) -> None:
@@ -99,7 +113,7 @@ def test_t_eval_validation() -> None:
 def test_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName, backward: bool) -> None:
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, dense_output=True, **TOL)
-    sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, dense_output=True, **TOL)
+    sol = expect_success(solve_ivp(system.native_rhs(), span, system.y0, method=method, dense_output=True, **TOL))
     assert sol.nfev == ref.nfev
     assert ref.sol is not None
     assert isinstance(sol.sol, OdeSolution)
@@ -122,7 +136,8 @@ def test_dense_output_with_t_eval_uses_step_breakpoints(system: ThreeBodySystem)
     t_eval = np.linspace(0, system.period, 11)
     kw: MethodOptions = {"method": "RK45", **TOL}
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, t_eval=t_eval, dense_output=True, **kw)
-    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, t_eval=t_eval, dense_output=True, **kw)
+    sol = expect_success(solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, t_eval=t_eval,
+                                   dense_output=True, **kw))
     assert sol.nfev == ref.nfev
     assert ref.sol is not None
     assert sol.t.shape == (11,)
@@ -132,7 +147,7 @@ def test_dense_output_with_t_eval_uses_step_breakpoints(system: ThreeBodySystem)
 
 def test_dense_output_zero_length_interval() -> None:
     ref = matched_solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True)
-    sol = solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True)
+    sol = expect_success(solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True))
     assert ref.sol is not None
     np.testing.assert_array_equal(sol.t, ref.t)
     np.testing.assert_array_equal(sol.sol(1.0), ref.sol(1.0))
@@ -144,7 +159,7 @@ def test_ode_solution_validation() -> None:
         OdeSolution([0.0, 1.0, 0.5], np.zeros((2, 2 + 1 + 4)), 0, 1, 4)
     with pytest.raises(ValueError, match="don't match"):
         OdeSolution([0.0, 1.0], np.zeros((2, 2 + 1 + 4)), 0, 1, 4)
-    sol = solve_ivp(lambda t, y: -y, (0, 1), [1.0], dense_output=True)
+    sol = expect_success(solve_ivp(lambda t, y: -y, (0, 1), [1.0], dense_output=True))
     with pytest.raises(ValueError, match="1-D"):
         sol.sol(np.zeros((2, 2)))
 
@@ -168,10 +183,10 @@ def _native_crossing_events() -> list[ComponentCrossing]:
     return [ComponentCrossing(1), ComponentCrossing(2, direction=1), ComponentCrossing(6, direction=-1)]
 
 
-def _assert_events_match(sol: "SolveResultWithEvents", ref: ScipyResult) -> None:
+def _assert_events_match(sol: "SolveResult", ref: ScipyResult) -> None:
     assert ref.t_events is not None and ref.y_events is not None
-    assert len(sol.t_events) == len(ref.t_events)
-    for te, te_ref, ye, ye_ref in zip(sol.t_events, ref.t_events, sol.y_events, ref.y_events, strict=True):
+    assert len(event_times(sol)) == len(ref.t_events)
+    for te, te_ref, ye, ye_ref in zip(event_times(sol), ref.t_events, event_states(sol), ref.y_events, strict=True):
         assert te.shape == te_ref.shape
         assert ye.shape == ye_ref.shape
         if te.size:
@@ -187,9 +202,9 @@ def test_events_match_scipy(system: ThreeBodySystem, method: MethodName, backwar
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, events=_crossing_events(), **TOL)
     events: Sequence[EventFunction | Event[[]]] = _native_crossing_events() if native else _crossing_events()
     sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, events=events, **TOL)
-    assert sol.status == ref.status == 0
+    assert scipy_status(sol) == ref.status == 0
     assert sol.nfev == ref.nfev
-    assert sum(te.size for te in sol.t_events) > 0
+    assert sum(te.size for te in event_times(sol)) > 0
     _assert_events_match(sol, ref)
 
 
@@ -207,15 +222,14 @@ def test_terminal_events_match_scipy(system: ThreeBodySystem, method: MethodName
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, events=[Event(y1, terminal), x1_half],
                             dense_output=True, t_eval=t_eval, **kw)
     native = [ComponentCrossing(1, terminal=terminal), ComponentCrossing(0, 0.5)]
-    sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, events=native, dense_output=True,
-                    t_eval=t_eval, **kw)
+    sol = expect_success(solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, events=native,
+                                   dense_output=True, t_eval=t_eval, **kw))
     assert ref.sol is not None
 
-    assert sol.status == ref.status == 1
+    assert scipy_status(sol) == ref.status == 1
     assert sol.message == ref.message == "A termination event occurred."
-    assert sol.success
     assert sol.nfev == ref.nfev
-    assert sol.t_events[0].size == terminal
+    assert sol.events[0].t.size == terminal
     _assert_events_match(sol, ref)
     np.testing.assert_array_equal(sol.t, ref.t)
     _close(sol.y, ref.y)
@@ -230,7 +244,7 @@ def test_terminal_event_final_point_without_t_eval(system: ThreeBodySystem) -> N
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", events=y1, **TOL)
     sol = solve_ivp(system.native_rhs(), (0.0, system.period), system.y0, method="DOP853", events=y1, **TOL)
     assert sol.t[-1] == pytest.approx(ref.t[-1], abs=1e-12)
-    assert sol.t[-1] == sol.t_events[0][0]
+    assert sol.t[-1] == sol.events[0].t[0]
     _close(sol.y[:, -1], ref.y[:, -1], atol=1e-11)
     assert abs(sol.y[1, -1]) < 1e-12
 
@@ -244,10 +258,10 @@ def test_falling_ball_hits_ground_analytically() -> None:
     ground = Event(height, terminal=True, direction=-1)
     sol = solve_ivp(lambda t, y: [y[1], -g], (0, 10), [h0, 0.0], method="DOP853",
                     events=ground, rtol=1e-12, atol=1e-12)
-    assert sol.status == 1
-    assert sol.t_events[0][0] == pytest.approx(np.sqrt(2 * h0 / g), rel=1e-12)
-    assert sol.y_events[0].shape == (1, 2)
-    assert sol.y_events[0][0, 1] == pytest.approx(-np.sqrt(2 * g * h0), rel=1e-12)
+    assert scipy_status(sol) == 1
+    assert sol.events[0].t[0] == pytest.approx(np.sqrt(2 * h0 / g), rel=1e-12)
+    assert sol.events[0].y.shape == (1, 2)
+    assert sol.events[0].y[0, 1] == pytest.approx(-np.sqrt(2 * g * h0), rel=1e-12)
 
 
 def test_events_receive_args() -> None:
@@ -259,7 +273,7 @@ def test_events_receive_args() -> None:
 
     sol = solve_ivp(lambda t, y, k: -k * y, (0, 2), [1.0], events=ev, args=(1.3,))
     assert set(seen) == {1.3}
-    assert sol.t_events[0][0] == pytest.approx(np.log(2) / 1.3, rel=1e-3)
+    assert sol.events[0].t[0] == pytest.approx(np.log(2) / 1.3, rel=1e-3)
 
 
 def test_no_events_gives_empty_arrays_like_scipy() -> None:
@@ -269,8 +283,8 @@ def test_no_events_gives_empty_arrays_like_scipy() -> None:
     ref = matched_solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=never)
     sol = solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=never)
     assert ref.t_events is not None and ref.y_events is not None
-    assert sol.t_events[0].shape == ref.t_events[0].shape == (0,)
-    assert sol.y_events[0].shape == ref.y_events[0].shape
+    assert sol.events[0].t.shape == ref.t_events[0].shape == (0,)
+    assert sol.events[0].y.shape == ref.y_events[0].shape
 
 
 def test_invalid_terminal_rejected() -> None:
@@ -364,10 +378,13 @@ def test_y0_validation() -> None:
         solve_ivp(f, (0, 1), [1.0], args=cast("Sequence[float]", 1.0))
 
 
-def test_result_supports_dict_and_attribute_access(system: ThreeBodySystem) -> None:
+def test_result_is_a_success_or_a_failure(system: ThreeBodySystem) -> None:
     sol = solve_ivp(system.native_rhs(), (0, 1), system.y0)
-    assert sol["nfev"] == sol.nfev
-    assert set(si.solve_ivp(system.rhs, (0, 1), system.y0).keys()) <= set(sol.keys())
+    assert isinstance(sol, SolveSuccess) and sol.stop is Stop.END
+    assert sol.message == si.solve_ivp(system.rhs, (0, 1), system.y0).message
+    fail = solve_ivp(lambda t, y: y**2, (0, 2), [1.0])     # blows up at t = 1
+    assert isinstance(fail, SolveFailure) and fail.reason is FailureReason.STEP_TOO_SMALL
+    assert fail.message == si.solve_ivp(lambda t, y: y**2, (0, 2), [1.0]).message
 
 
 # --- stepper API ----------------------------------------------------------------

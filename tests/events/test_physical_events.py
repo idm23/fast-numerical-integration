@@ -22,17 +22,23 @@ from scipy.integrate import solve_ivp as scipy_solve_ivp
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog, events, native
 from fast_numerical_integration.problems.events import Bounces, EventScenario, Solve
-from fast_numerical_integration.testing import ScipyResult, matched_solve_ivp, scipy_with_our_summation_order
+from fast_numerical_integration.testing import (
+    ScipyResult,
+    event_states,
+    event_times,
+    matched_solve_ivp,
+    scipy_with_our_summation_order,
+)
 from fast_numerical_integration.types import MethodOptions
 
 if TYPE_CHECKING:
-    from fast_numerical_integration.integrators import SolveResultWithEvents
+    from fast_numerical_integration.results import SolveResult
 
 METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
 
 def _run_all(sc: EventScenario, method: MethodName,
-             rtol: float) -> tuple["SolveResultWithEvents", "SolveResultWithEvents", ScipyResult]:
+             rtol: float) -> tuple["SolveResult", "SolveResult", ScipyResult]:
     kw: MethodOptions = {"method": method, "rtol": rtol, "atol": rtol * 1e-3}
     nat = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
     py = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.python_events(), **kw)
@@ -43,11 +49,11 @@ def _run_all(sc: EventScenario, method: MethodName,
     return nat, py, ref
 
 
-def _assert_same_events(a: "SolveResultWithEvents", b: "SolveResultWithEvents | ScipyResult",
+def _assert_same_events(a: "SolveResult", b: "SolveResult | ScipyResult",
                         atol: float) -> None:
-    assert b.t_events is not None
-    assert [t.size for t in a.t_events] == [t.size for t in b.t_events]
-    for ta, tb in zip(a.t_events, b.t_events, strict=True):
+    assert event_times(b)
+    assert [t.size for t in event_times(a)] == [t.size for t in event_times(b)]
+    for ta, tb in zip(event_times(a), event_times(b), strict=True):
         np.testing.assert_allclose(ta, tb, rtol=0, atol=atol)
 
 
@@ -61,16 +67,16 @@ def test_kepler_apsides(method: MethodName, e: float) -> None:
     nat, py, ref = _run_all(sc, method, rtol)
     _assert_same_events(nat, py, atol=1e-13)
     _assert_same_events(nat, ref, atol=1e5 * rtol)
-    for found, expected in zip(nat.t_events, sc.expected_times, strict=True):
+    for found, expected in zip(event_times(nat), sc.expected_times, strict=True):
         assert found.size == expected.size
         # Phase error grows ~quadratically with orbits; e = 0.9 is the hardest.
         np.testing.assert_allclose(found, expected, rtol=0, atol=1e5 * rtol)
     # At each apsis the radial velocity vanishes and |r| is extremal.
-    for ye in nat.y_events:
+    for ye in event_states(nat):
         rdot = ye[:, 0] * ye[:, 2] + ye[:, 1] * ye[:, 3]
         assert np.max(np.abs(rdot)) < 1e-10
-    r_peri = np.hypot(*nat.y_events[0][:, :2].T)
-    r_apo = np.hypot(*nat.y_events[1][:, :2].T)
+    r_peri = np.hypot(*nat.events[0].y[:, :2].T)
+    r_apo = np.hypot(*nat.events[1].y[:, :2].T)
     np.testing.assert_allclose(r_peri, 1 - e, rtol=1e4 * rtol)
     np.testing.assert_allclose(r_apo, 1 + e, rtol=1e4 * rtol)
 
@@ -80,7 +86,7 @@ def test_kepler_apsis_timing_error_shrinks_with_tolerance() -> None:
     errs = []
     for rtol in (1e-6, 1e-9, 1e-12):
         nat, _, _ = _run_all(sc, "DOP853", rtol)
-        errs.append(max(np.max(np.abs(f - e)) for f, e in zip(nat.t_events, sc.expected_times, strict=True)))
+        errs.append(max(np.max(np.abs(f - e)) for f, e in zip(event_times(nat), sc.expected_times, strict=True)))
     assert errs[0] > 10 * errs[1] > 100 * errs[2]
 
 
@@ -90,7 +96,7 @@ def test_detest_orbits_periapsis_count(name: str) -> None:
     p = catalog.get(name)
     peri = native.DotProductEvent([0, 1], [2, 3], direction=1)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", rtol=1e-10, atol=1e-13, events=peri)
-    np.testing.assert_allclose(sol.t_events[0], 2 * np.pi * np.arange(4), atol=1e-6)
+    np.testing.assert_allclose(sol.events[0].t, 2 * np.pi * np.arange(4), atol=1e-6)
 
 
 @pytest.mark.slow
@@ -98,8 +104,8 @@ def test_hundred_orbits_of_apsides() -> None:
     sc = events.kepler_apsides(e=0.6, n_orbits=100)
     nat = solve_ivp(sc.native(), sc.t_span, sc.y0, method="DOP853", rtol=1e-11, atol=1e-14,
                     events=sc.native_events())
-    assert [t.size for t in nat.t_events] == [101, 100]
-    for found, expected in zip(nat.t_events, sc.expected_times, strict=True):
+    assert [t.size for t in event_times(nat)] == [101, 100]
+    for found, expected in zip(event_times(nat), sc.expected_times, strict=True):
         np.testing.assert_allclose(found, expected, atol=1e-5)
 
 
@@ -113,12 +119,13 @@ def test_pendulum_crossings_match_elliptic_period(method: MethodName, theta0: fl
     rtol = 1e-10
     nat, py, ref = _run_all(sc, method, rtol)
     _assert_same_events(nat, py, atol=1e-13)
-    _assert_same_events(nat, ref, atol=1e4 * rtol * sc.extra["period"])
-    for found, expected in zip(nat.t_events, sc.expected_times, strict=True):
+    assert isinstance(sc.params, events.PendulumParams)
+    _assert_same_events(nat, ref, atol=1e4 * rtol * sc.params.period)
+    for found, expected in zip(event_times(nat), sc.expected_times, strict=True):
         assert found.size == expected.size
-        np.testing.assert_allclose(found, expected, rtol=0, atol=1e4 * rtol * sc.extra["period"])
+        np.testing.assert_allclose(found, expected, rtol=0, atol=1e4 * rtol * sc.params.period)
     # theta = 0 crossings happen at maximum speed |omega| = 2 sin(theta0 / 2).
-    np.testing.assert_allclose(np.abs(nat.y_events[0][:, 1]), 2 * np.sin(theta0 / 2), rtol=1e-6)
+    np.testing.assert_allclose(np.abs(nat.events[0].y[:, 1]), 2 * np.sin(theta0 / 2), rtol=1e-6)
 
 
 def test_pendulum_period_grows_toward_separatrix() -> None:
@@ -134,9 +141,9 @@ def test_pendulum_period_grows_toward_separatrix() -> None:
 def test_bouncing_ball_impact_times_exact(method: MethodName) -> None:
     exact = events.bouncing_ball_times(10.0, 0.8, 12)
     ours = events.bounce(solve_ivp, h0=10.0, e=0.8, n_bounces=12, method=method, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(ours["times"], exact, rtol=1e-12)
+    np.testing.assert_allclose(ours.times, exact, rtol=1e-12)
     # Impact speed decays by the restitution factor each bounce.
-    np.testing.assert_allclose(ours["speeds"][1:] / ours["speeds"][:-1], 0.8, rtol=1e-10)
+    np.testing.assert_allclose(ours.speeds[1:] / ours.speeds[:-1], 0.8, rtol=1e-10)
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -158,18 +165,18 @@ def test_bouncing_ball_matches_scipy(method: MethodName, native_event: bool) -> 
     # state (event roots go through dense output, which the matched-order run
     # does not patch), its count can differ on some platforms (seen on macOS).
     if method == "DOP853":
-        assert ours["nfev"] == pytest.approx(matched["nfev"], rel=0.15)
-        assert ours["nfev"] == pytest.approx(stock["nfev"], rel=0.15)
+        assert ours.nfev == pytest.approx(matched.nfev, rel=0.15)
+        assert ours.nfev == pytest.approx(stock.nfev, rel=0.15)
     else:
-        assert ours["nfev"] == matched["nfev"] == stock["nfev"]
+        assert ours.nfev == matched.nfev == stock.nfev
     # Impact times are fixed by physics, so they agree tightly regardless.
-    np.testing.assert_allclose(ours["times"], matched["times"], rtol=1e-12)
-    np.testing.assert_allclose(ours["times"], stock["times"], rtol=1e-12)
+    np.testing.assert_allclose(ours.times, matched.times, rtol=1e-12)
+    np.testing.assert_allclose(ours.times, stock.times, rtol=1e-12)
 
 
 def test_bouncing_ball_many_bounces_until_steps_are_tiny() -> None:
     """Bounce intervals shrink geometrically (Zeno-like). Stops cleanly anyway."""
     ours = events.bounce(solve_ivp, h0=1.0, e=0.5, n_bounces=40, method="DOP853", rtol=1e-12, atol=1e-14)
-    exact = events.bouncing_ball_times(1.0, 0.5, ours["times"].size)
-    np.testing.assert_allclose(ours["times"], exact, rtol=1e-10)
-    assert ours["times"].size >= 30
+    exact = events.bouncing_ball_times(1.0, 0.5, ours.times.size)
+    np.testing.assert_allclose(ours.times, exact, rtol=1e-10)
+    assert ours.times.size >= 30

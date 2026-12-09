@@ -19,6 +19,7 @@ from fast_numerical_integration import tableaus
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
 from fast_numerical_integration.problems.native import ProtheroRobinson
+from fast_numerical_integration.testing import scipy_status
 from fast_numerical_integration.types import FloatArray
 
 METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
@@ -71,7 +72,7 @@ def test_real_stability_boundary_matches_literature(method: MethodName, literatu
 def test_step_size_rides_the_stability_boundary(method: MethodName, lam: float) -> None:
     x_star = real_stability_boundary(method)
     sol = solve_ivp(ProtheroRobinson(lam), (0.0, 10.0), [1.0], method=method, rtol=1e-3, atol=1e-6)
-    assert sol.success
+    assert scipy_status(sol) >= 0
     hl = np.abs(np.diff(sol.t)) * abs(lam)
     late = hl[len(hl) // 2:]
     assert np.median(late) == pytest.approx(x_star, rel=0.05)
