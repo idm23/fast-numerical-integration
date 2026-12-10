@@ -29,6 +29,7 @@ from fast_numerical_integration.integrators import (
     OdeSolution,
     solve_ivp,
 )
+from fast_numerical_integration.protocols import EventGuard
 from fast_numerical_integration.results import (
     DenseSolveSuccess,
     FailureReason,
@@ -200,7 +201,7 @@ def _assert_events_match(sol: "SolveResult", ref: ScipyResult) -> None:
 def test_events_match_scipy(system: ThreeBodySystem, method: MethodName, backward: bool, native: bool) -> None:
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, events=_crossing_events(), **TOL)
-    events: Sequence[EventFunction | Event[[]]] = _native_crossing_events() if native else _crossing_events()
+    events: Sequence[EventGuard | Event[[]]] = _native_crossing_events() if native else _crossing_events()
     sol = solve_ivp(system.native_rhs(), span, system.y0, method=method, events=events, **TOL)
     assert scipy_status(sol) == ref.status == 0
     assert sol.nfev == ref.nfev

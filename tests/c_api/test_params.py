@@ -10,9 +10,10 @@ from collections.abc import Callable, Sequence
 import numpy as np
 import pytest
 
-from fast_numerical_integration.integrators import ComponentCrossing, OdeSystem, solve_ivp
+from fast_numerical_integration.integrators import ComponentCrossing, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
 from fast_numerical_integration.problems import native
+from fast_numerical_integration.protocols import RightHandSide
 from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
@@ -35,7 +36,7 @@ def _same(a: SolveResult, b: SolveResult) -> None:
     (native.EulerRigidBody, [1.0, -0.5, -0.8], [0.0, 1.0, 1.0], 8.0),
     (native.ProtheroRobinson, [-50.0], [1.0], 2.0),
 ])
-def test_changing_params_equals_constructing_with_them(factory: Callable[..., OdeSystem], values: Sequence[float],
+def test_changing_params_equals_constructing_with_them(factory: Callable[..., RightHandSide], values: Sequence[float],
                                                        y0: FloatArray, t_end: float) -> None:
     fresh = factory(*values)
     reused = factory()  if factory is not native.ProtheroRobinson else factory(-1.0)
