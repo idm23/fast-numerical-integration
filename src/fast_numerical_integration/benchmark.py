@@ -60,9 +60,10 @@ class Timing:
 
 
 @dataclass(frozen=True)
-class BenchmarkSuccess(Timing):
+class BenchmarkSuccess:
     """A solver that integrated the period: its timing and its accuracy."""
 
+    timing: Timing
     #: The change in energy over the period.
     energy_drift: float
     #: The distance from the final state to the initial one (zero for an exact orbit).
@@ -70,9 +71,10 @@ class BenchmarkSuccess(Timing):
 
 
 @dataclass(frozen=True)
-class BenchmarkFailure(Timing):
+class BenchmarkFailure:
     """A solver that failed to integrate the period: its timing, and why."""
 
+    timing: Timing
     message: str
 
 
@@ -157,14 +159,13 @@ def benchmark_solver(
 
     best_ms, mean_ms = min(timings_ms), fmean(timings_ms)
     stdev_ms = pstdev(timings_ms) if len(timings_ms) > 1 else 0.0
-    nfev = int(solution.nfev)
+    timing = Timing(label=label, n_repeats=n_repeats, best_ms=best_ms, mean_ms=mean_ms, stdev_ms=stdev_ms,
+                    nfev=int(solution.nfev))
     if scipy_status(solution) < 0:
-        return BenchmarkFailure(label=label, n_repeats=n_repeats, best_ms=best_ms, mean_ms=mean_ms,
-                                stdev_ms=stdev_ms, nfev=nfev, message=solution.message)
+        return BenchmarkFailure(timing=timing, message=solution.message)
     y = np.asarray(solution.y)
     return BenchmarkSuccess(
-        label=label, n_repeats=n_repeats, best_ms=best_ms, mean_ms=mean_ms, stdev_ms=stdev_ms,
-        nfev=nfev, energy_drift=abs(system.energy(y[:, -1]) - system.energy(y[:, 0])),
+        timing=timing, energy_drift=abs(system.energy(y[:, -1]) - system.energy(y[:, 0])),
         periodicity_error=float(np.linalg.norm(y[:, -1] - system.y0)),
     )
 
@@ -209,15 +210,16 @@ def run_benchmarks(
 
 def format_table(results: Sequence[BenchmarkResult]) -> str:
     """Render benchmark results as a fixed-width comparison table."""
-    width = max([len("solver")] + [len(r.label) for r in results]) + 2
+    width = max([len("solver")] + [len(r.timing.label) for r in results]) + 2
     header = (
         f"{'solver':<{width}}{'best (ms)':>11}{'mean±sd (ms)':>18}"
         f"{'nfev':>8}{'eval/ms':>10}{'E drift':>12}{'period err':>13}"
     )
     lines = [header, "-" * len(header)]
     for r in results:
-        mean_sd = f"{r.mean_ms:.3f}±{r.stdev_ms:.3f}"
-        timing = f"{r.label:<{width}}{r.best_ms:>11.3f}{mean_sd:>18}{r.nfev:>8}{r.evals_per_ms:>10.1f}"
+        t = r.timing
+        mean_sd = f"{t.mean_ms:.3f}±{t.stdev_ms:.3f}"
+        timing = f"{t.label:<{width}}{t.best_ms:>11.3f}{mean_sd:>18}{t.nfev:>8}{t.evals_per_ms:>10.1f}"
         if isinstance(r, BenchmarkSuccess):
             lines.append(f"{timing}{r.energy_drift:>12.2e}{r.periodicity_error:>13.2e}")
         else:

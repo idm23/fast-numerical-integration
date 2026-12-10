@@ -121,8 +121,9 @@ Findings worth knowing:
 
 `integrators.solve_ivp` takes the same arguments as `scipy.integrate.solve_ivp`
 (default method `RK45`). Its result is typed rather than SciPy's dict: a
-`SolveSuccess` (a `DenseSolveSuccess`, with `sol`, when `dense_output=True`) or a
-`SolveFailure`, from `fast_numerical_integration.results`:
+`SolveSuccess`, or a `DenseSolveSuccess` (the same fields and `sol`) when
+`dense_output=True`, or a `SolveFailure`, all from `fast_numerical_integration.results`.
+The two successes are separate classes, not a class and its subclass:
 
 ```python
 import numpy as np
@@ -150,6 +151,15 @@ match result:
 Plain Python RHS and event callables also work, with SciPy's `terminal` and
 `direction` attributes. They are slower because every call goes back through
 Python.
+
+`method` takes a name or one of the constructors `RK23`, `RK45` and `DOP853`, which
+build a `RungeKutta` stepper with that method fixed (`RungeKutta(..., method="DOP853")`
+is the same). They stand in for SciPy's solver classes, but they are not classes:
+there is one stepper class, and the method is its parameter.
+
+Code that only reads or calls a right-hand side, event or reset should ask for the
+Protocols in `fast_numerical_integration.protocols` (`RightHandSide`, `EventGuard`,
+`StateReset`) rather than the native base classes, so any object of that shape will do.
 
 ### Native systems, runtime parameters and the C API
 
@@ -552,6 +562,14 @@ require before merging.
       function) and `resets`. `integrate_batch` returns a `BatchResult`.
       **Breaking:** `OdeResult`, `status`, `success`, `t_events`/`y_events`,
       the `*_resets` fields and `MESSAGES` are gone (0.8.0).
+- [x] **Structural types** — inheritance only where Cython needs it (the native
+      bases `OdeSystem`, `EventFunction`, `ResetMap`, `Jacobian` and `TangentReset`,
+      called through their C method tables). Python code types against the Protocols
+      in `fast_numerical_integration.protocols`. **Breaking:** `RK23`, `RK45` and
+      `DOP853` are constructors of the one `RungeKutta` class (`method=` picks the
+      tableau), not subclasses; `DenseSolveSuccess` and `TangentSuccess` are no longer
+      subclasses of `SolveSuccess` and `IntegrateSuccess` (same fields); a benchmark
+      result's timing is its `timing` field (0.9.0).
 - Code generation is out of scope: a downstream package that generates its
   right-hand sides (for example with SymPy) builds them on this C API.
 

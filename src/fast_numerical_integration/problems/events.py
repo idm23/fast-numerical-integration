@@ -28,6 +28,7 @@ from fast_numerical_integration.integrators import (
     OdeSystem,
 )
 from fast_numerical_integration.problems import catalog, native
+from fast_numerical_integration.protocols import RightHandSide
 from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.testing import (
     DenseOutput,
@@ -168,7 +169,7 @@ def bouncing_ball_times(h0: float, e: float, n: int, g: float = G_EARTH) -> Floa
 class Solve(Protocol):
     """A ``solve_ivp``: ours, or SciPy's."""
 
-    def __call__(self, fun: OdeSystem | Rhs, t_span: tuple[float, float], y0: npt.ArrayLike, *,
+    def __call__(self, fun: RightHandSide | Rhs, t_span: tuple[float, float], y0: npt.ArrayLike, *,
                  method: MethodName, events: Events, dense_output: bool, rtol: float,
                  atol: float) -> SolveResult | ScipyResult: ...
 

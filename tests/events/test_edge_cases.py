@@ -23,14 +23,13 @@ import pytest
 from fast_numerical_integration.events import Event
 from fast_numerical_integration.integrators import (
     ComponentCrossing,
-    EventFunction,
     Events,
     MethodName,
-    OdeSystem,
     RhsFunction,
     solve_ivp,
 )
 from fast_numerical_integration.problems.native import LinearSystem, TimeEvent
+from fast_numerical_integration.protocols import EventGuard, RightHandSide
 from fast_numerical_integration.testing import ScipyResult, event_times, expect_success, matched_solve_ivp, scipy_status
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
@@ -210,8 +209,8 @@ OSC = np.array([[0.0, 1.0], [-1.0, 0.0]])
 
 def _oscillator_crossings(method: MethodName, direction: float, n_periods: int, native: bool,
                           rtol: float, atol: float) -> "SolveResult":
-    fun: OdeSystem | RhsFunction
-    ev: EventFunction | Event[[]]
+    fun: RightHandSide | RhsFunction
+    ev: EventGuard | Event[[]]
     if native:
         fun, ev = LinearSystem(OSC), ComponentCrossing(0, direction=direction)
     else:
