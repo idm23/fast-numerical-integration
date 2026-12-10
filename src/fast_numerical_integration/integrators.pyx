@@ -2718,7 +2718,9 @@ cdef class RungeKutta:
     """Base class for explicit embedded Runge-Kutta methods with adaptive steps.
 
     Mirrors :class:`scipy.integrate.OdeSolver`: construct it with a problem,
-    then call :meth:`step` until ``status != 'running'``. ``fun`` may be a
+    then call :meth:`step` until ``status != 'running'``. ``method`` picks the
+    tableau: ``"RK23"``, ``"RK45"`` (the default) or ``"DOP853"``; :func:`RK23`,
+    :func:`RK45` and :func:`DOP853` are the same with the method fixed. ``fun`` may be a
     native :class:`OdeSystem` or a Python callable ``fun(t, y)``. All stepping
     happens in the GIL-free core (``fni_solver``).
     """
@@ -2732,7 +2734,7 @@ cdef class RungeKutta:
 
     def __init__(self, fun, double t0, y0, double t_bound, double max_step=INFINITY,
                  rtol=1e-3, atol=1e-6, vectorized=False, first_step=None,
-                 event_detection="endpoints", n_interior=4, **extraneous):
+                 event_detection="endpoints", n_interior=4, *, method="RK45", **extraneous):
         cdef fni_options opt
         cdef double[::1] y0_view, rtol_view, atol_view
         cdef void* ctx
@@ -2740,7 +2742,9 @@ cdef class RungeKutta:
         cdef Py_ssize_t n
 
         _warn_extraneous(extraneous)
-        self._init_tableau()
+        if method not in METHOD_IDS:
+            raise ValueError(f"`method` must be one of {list(METHOD_IDS)}.")
+        self.method = METHOD_IDS[method]
         detection, n_int = _event_detection(event_detection, n_interior)
 
         if isinstance(fun, OdeSystem):
@@ -2805,9 +2809,6 @@ cdef class RungeKutta:
         fn = _rhs_of(system, &ctx)
         fni_solver_free(&self.s)
         _check(fni_solver_init(&self.s, self.method, fn, ctx, n, t0, &y0_view[0], t_bound, &opt))
-
-    def _init_tableau(self):
-        raise NotImplementedError("use RK23, RK45 or DOP853")
 
     # --- public Python API (mirrors scipy.integrate.OdeSolver) ----------------
 
@@ -2914,29 +2915,23 @@ cdef class RungeKutta:
         return _check(fni_solver_ensure_dense(&self.s))
 
 
-cdef class RK23(RungeKutta):
-    """Bogacki-Shampine 3(2) pair (``scipy.integrate.RK23``)."""
-
-    def _init_tableau(self):
-        self.method = FNI_RK23
+def RK23(*args, **options):
+    """Bogacki-Shampine 3(2) pair (``scipy.integrate.RK23``): a :class:`RungeKutta`."""
+    return RungeKutta(*args, method="RK23", **options)
 
 
-cdef class RK45(RungeKutta):
-    """Dormand-Prince 5(4) pair (``scipy.integrate.RK45``)."""
-
-    def _init_tableau(self):
-        self.method = FNI_RK45
+def RK45(*args, **options):
+    """Dormand-Prince 5(4) pair (``scipy.integrate.RK45``): a :class:`RungeKutta`."""
+    return RungeKutta(*args, method="RK45", **options)
 
 
-cdef class DOP853(RungeKutta):
-    """Hairer-Wanner 8(5,3) method (``scipy.integrate.DOP853``).
+def DOP853(*args, **options):
+    """Hairer-Wanner 8(5,3) method (``scipy.integrate.DOP853``): a :class:`RungeKutta`.
 
     Uses the blended 5th/3rd-order error estimate. Dense output evaluates the
     three extra stages of the 7th-order continuous extension on demand.
     """
-
-    def _init_tableau(self):
-        self.method = FNI_DOP853
+    return RungeKutta(*args, method="DOP853", **options)
 
 
 METHODS = {"RK23": RK23, "RK45": RK45, "DOP853": DOP853}
@@ -3245,14 +3240,11 @@ def _event_detection(event_detection, n_interior):
 
 
 def _resolve_method(method):
-    if isinstance(method, str):
-        if method not in METHODS:
-            raise ValueError(f"`method` must be one of {list(METHODS)} or a "
-                             "RungeKutta subclass.")
-        return METHODS[method]
-    if isinstance(method, type) and issubclass(method, RungeKutta):
-        return method
-    raise ValueError(f"`method` must be one of {list(METHODS)} or a RungeKutta subclass.")
+    """The method's name, from its name or its constructor (:func:`RK45`, ...)."""
+    for name, constructor in METHODS.items():
+        if method == name or method is constructor:
+            return name
+    raise ValueError(f"`method` must be one of {list(METHODS)} or one of their constructors.")
 
 
 def _normalize_args(args):
@@ -3290,7 +3282,7 @@ def solve_ivp(fun, t_span, y0, method="RK45", t_eval=None, dense_output=False,
         Interval of integration ``(t0, tf)``; ``tf < t0`` integrates backwards.
     y0 : array_like, shape (n,)
         Initial state (real-valued).
-    method : {'RK23', 'RK45', 'DOP853'} or RungeKutta subclass
+    method : {'RK23', 'RK45', 'DOP853'}, or RK23, RK45 or DOP853
         Default 'RK45', as in scipy.
     t_eval : array_like, optional
         Times at which to store the solution (interpolated with dense output).
@@ -3347,7 +3339,7 @@ cdef object _solve(fun, t_span, y0, method, t_eval, dense_output, events, vector
     cdef Py_ssize_t t_eval_i = 0
     cdef ResetMap reset_map = None
 
-    solver_cls = _resolve_method(method)
+    method_name = _resolve_method(method)
     t0, tf = map(float, t_span)
     args = _normalize_args(args)
     system = _as_system(fun, args, vectorized)
@@ -3369,7 +3361,7 @@ cdef object _solve(fun, t_span, y0, method, t_eval, dense_output, events, vector
             t_eval_i = t_eval.shape[0]
         t_eval = np.ascontiguousarray(t_eval)
 
-    solver = solver_cls(system, t0, y0, tf, **options)
+    solver = RungeKutta(system, t0, y0, tf, method=method_name, **options)
 
     event_list, max_events, _ = _prepare_events(events, args)
     ev_array = _EventArray(event_list, max_events, solver.n)
@@ -3618,10 +3610,7 @@ cdef object _integrate(fun, t_span, y0, method, rtol, atol, first_step, max_step
     cdef double[::1] X_view
     cdef Py_ssize_t[::1] row_ptr_view, col_idx_view
 
-    solver_cls = _resolve_method(method)
-    m = METHOD_IDS[solver_cls.__name__] if solver_cls.__name__ in METHOD_IDS else -1
-    if m < 0:
-        raise ValueError("integrate() supports RK23, RK45 and DOP853")
+    m = METHOD_IDS[_resolve_method(method)]
     t0, t1 = map(float, t_span)
     args = _normalize_args(args)
     system = _as_system(fun, args, False)
@@ -3805,7 +3794,7 @@ Event = EventFunction | EventCallable
 Events = Event | Sequence[Event]
 ResetCallable = Callable[..., npt.ArrayLike | None]
 MethodName = Literal["RK23", "RK45", "DOP853"]
-Method = MethodName | type[RungeKutta]
+Method = MethodName | Callable[..., RungeKutta]
 EventDetection = Literal["endpoints", "interior"]
 Tolerance = float | npt.ArrayLike
 ResultValue = float | int | bool | str | FloatArray | IntArray | list[FloatArray] | OdeSolution | None

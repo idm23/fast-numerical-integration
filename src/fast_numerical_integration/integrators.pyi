@@ -1,7 +1,7 @@
 """Types of the compiled :mod:`fast_numerical_integration.integrators` (``integrators.pyx``)."""
 
 from collections.abc import Callable, Sequence
-from typing import Literal, TypeAlias, overload
+from typing import Literal, Protocol, TypeAlias, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -27,12 +27,13 @@ Events: TypeAlias = Event | Sequence[Event]
 #: A Python reset map ``reset(event, t, y, *args) -> y_after`` (None stops).
 ResetCallable: TypeAlias = Callable[..., npt.ArrayLike | None]
 MethodName: TypeAlias = Literal["RK23", "RK45", "DOP853"]
-Method: TypeAlias = MethodName | type[RungeKutta]
+#: A method by name, or by its constructor (:func:`RK45`, ...).
+Method: TypeAlias = MethodName | MethodConstructor
 EventDetection: TypeAlias = Literal["endpoints", "interior"]
 Tolerance: TypeAlias = float | npt.ArrayLike
 MSG_TOO_SMALL_STEP: str
 METHOD_IDS: dict[str, int]
-METHODS: dict[str, type[RungeKutta]]
+METHODS: dict[MethodName, MethodConstructor]
 
 class OdeSystem:
     """Base class for native right-hand sides ``dy/dt = f(t, y; params)``."""
@@ -131,14 +132,15 @@ class OdeSolution:
     def __call__(self, t: float | npt.ArrayLike) -> FloatArray: ...
 
 class RungeKutta:
-    """Base class for explicit embedded Runge-Kutta methods with adaptive steps."""
+    """An explicit embedded Runge-Kutta method with adaptive steps: RK23, RK45 or DOP853."""
 
     @property
     def message(self) -> str | None: ...
     def __init__(self, fun: OdeSystem | RhsFunction, t0: float, y0: npt.ArrayLike, t_bound: float,
                  max_step: float = ..., rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6,
                  vectorized: bool = False, first_step: float | None = None,
-                 event_detection: EventDetection = "endpoints", n_interior: int = 4) -> None: ...
+                 event_detection: EventDetection = "endpoints", n_interior: int = 4, *,
+                 method: MethodName = "RK45") -> None: ...
     @property
     def n(self) -> int: ...
     @property
@@ -176,9 +178,20 @@ class RungeKutta:
     def step(self) -> str | None: ...
     def dense_output(self) -> OdeSolution: ...
 
-class RK23(RungeKutta): ...
-class RK45(RungeKutta): ...
-class DOP853(RungeKutta): ...
+class MethodConstructor(Protocol):
+    """Builds a :class:`RungeKutta` with its method fixed, as SciPy's solver classes do."""
+
+    def __call__(self, fun: OdeSystem | RhsFunction, t0: float, y0: npt.ArrayLike, t_bound: float,
+                 max_step: float = ..., rtol: Tolerance = 1e-3, atol: Tolerance = 1e-6, vectorized: bool = False,
+                 first_step: float | None = None, event_detection: EventDetection = "endpoints",
+                 n_interior: int = 4) -> RungeKutta: ...
+
+#: Bogacki-Shampine 3(2) pair (``scipy.integrate.RK23``).
+RK23: MethodConstructor
+#: Dormand-Prince 5(4) pair (``scipy.integrate.RK45``).
+RK45: MethodConstructor
+#: Hairer-Wanner 8(5,3) method (``scipy.integrate.DOP853``).
+DOP853: MethodConstructor
 
 @overload
 def solve_ivp(fun: OdeSystem | RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike,

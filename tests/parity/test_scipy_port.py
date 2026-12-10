@@ -46,7 +46,6 @@ from fast_numerical_integration.integrators import (
     MethodName,
     OdeSolution,
     RhsFunction,
-    RungeKutta,
     solve_ivp,
 )
 from fast_numerical_integration.results import SolveResult
@@ -61,11 +60,13 @@ from fast_numerical_integration.testing import (
 from fast_numerical_integration.types import FloatArray
 
 if TYPE_CHECKING:
+    from fast_numerical_integration.integrators import MethodConstructor
     from fast_numerical_integration.results import DenseSolveResult, SolveResult
 
 METHODS: list[MethodName] = ["RK23", "RK45", "DOP853"]
-CLASSES: list[type[RungeKutta]] = [RK23, RK45, DOP853]
-NAMES: dict[type[RungeKutta], MethodName] = {RK23: "RK23", RK45: "RK45", DOP853: "DOP853"}
+#: The methods' constructors, as SciPy's solver classes are used.
+CONSTRUCTORS: "list[MethodConstructor]" = [RK23, RK45, DOP853]
+NAMES: "dict[MethodConstructor, MethodName]" = {RK23: "RK23", RK45: "RK45", DOP853: "DOP853"}
 
 
 # --- helpers (verbatim from scipy's test_ivp.py) ------------------------------
@@ -174,13 +175,13 @@ def test_coefficient_properties_dop853() -> None:
     assert_allclose(np.sum(tableaus.DOP853_A, axis=1), tableaus.DOP853_C, rtol=1e-14)
 
 
-@pytest.mark.parametrize("solver_class", CLASSES)
-def test_error_estimation(solver_class: type[RungeKutta]) -> None:
+@pytest.mark.parametrize("make_solver", CONSTRUCTORS)
+def test_error_estimation(make_solver: "MethodConstructor") -> None:
     # Adapted: scipy inspects the private ``_estimate_error``. We check the same
     # property through behaviour: with first_step=0.2 on y' = y, the first step
     # is accepted with an actual error well inside the tolerance it reports.
     step = 0.2
-    solver = solver_class(lambda t, y: y, 0, [1], 1, first_step=step)
+    solver = make_solver(lambda t, y: y, 0, [1], 1, first_step=step)
     solver.step()
     assert solver.t == pytest.approx(step)
     assert abs(solver.y[0] - np.exp(step)) < 1e-3 * np.exp(step)
@@ -452,8 +453,8 @@ def test_event_terminal_iv() -> None:
         solve_ivp(*args, events=event)
 
 
-@pytest.mark.parametrize("method", CLASSES)
-def test_max_step(method: type[RungeKutta]) -> None:
+@pytest.mark.parametrize("method", CONSTRUCTORS)
+def test_max_step(method: "MethodConstructor") -> None:
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -486,8 +487,8 @@ def test_max_step(method: type[RungeKutta]) -> None:
             solver.step()
 
 
-@pytest.mark.parametrize("method", CLASSES)
-def test_first_step(method: type[RungeKutta]) -> None:
+@pytest.mark.parametrize("method", CONSTRUCTORS)
+def test_first_step(method: "MethodConstructor") -> None:
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -598,7 +599,7 @@ def test_no_integration() -> None:
 
 
 def test_no_integration_class() -> None:
-    for method in CLASSES:
+    for method in CONSTRUCTORS:
         solver = method(lambda t, y: -y, 0.0, [10.0, 0.0], 0.0)
         solver.step()
         assert_equal(solver.status, "finished")
@@ -646,8 +647,8 @@ def test_constant_dense_output() -> None:
 
 def test_classes() -> None:
     y0 = [1 / 3, 2 / 9]
-    for cls in CLASSES:
-        solver = cls(fun_rational, 5, y0, np.inf)
+    for make_solver in CONSTRUCTORS:
+        solver = make_solver(fun_rational, 5, y0, np.inf)
         assert_equal(solver.n, 2)
         assert_equal(solver.status, "running")
         assert_equal(solver.t_bound, np.inf)
@@ -858,15 +859,15 @@ def test_tbound_respected_oscillator(method: MethodName) -> None:
     assert scipy_status(result) >= 0
 
 
-@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("make_solver", CONSTRUCTORS)
 @pytest.mark.parametrize("t0,t_bound", [(5, 9), (5, 1)])
-def test_inital_maxstep(cls: type[RungeKutta], t0: float, t_bound: float) -> None:
+def test_inital_maxstep(make_solver: "MethodConstructor", t0: float, t_bound: float) -> None:
     # Adapted: scipy calls the private select_initial_step; we observe the
     # selected step through the solver's h_abs.
     y0 = np.array([1 / 3, 2 / 9])
-    step_no_max = cls(fun_rational, t0, y0, t_bound, rtol=1e-3, atol=1e-6).h_abs
+    step_no_max = make_solver(fun_rational, t0, y0, t_bound, rtol=1e-3, atol=1e-6).h_abs
     max_step = step_no_max / 2
-    step_with_max = cls(fun_rational, t0, y0, t_bound, rtol=1e-3, atol=1e-6, max_step=max_step).h_abs
+    step_with_max = make_solver(fun_rational, t0, y0, t_bound, rtol=1e-3, atol=1e-6, max_step=max_step).h_abs
     assert_equal(max_step, step_with_max)
 
 
