@@ -34,6 +34,7 @@ from fast_numerical_integration.results import (
     IntegrateFailure,
     IntegrateResult,
     IntegrateSuccess,
+    Outcome,
     SolveFailure,
     SolveResult,
     SolveSuccess,
@@ -134,18 +135,18 @@ class ScipyResult(Protocol):
 
 
 #: A result of either library: ours (typed), or SciPy's ``OdeResult`` (a dict).
-AnyResult: TypeAlias = SolveResult | IntegrateResult | ScipyResult
+AnyResult: TypeAlias = Outcome | ScipyResult
 
 
 @overload
 def expect_success(result: DenseSolveResult) -> DenseSolveSuccess: ...
 @overload
-def expect_success(result: SolveResult) -> SolveSuccess: ...
+def expect_success(result: SolveResult) -> SolveSuccess | DenseSolveSuccess: ...
 @overload
 def expect_success(result: TangentResult) -> TangentSuccess: ...
 @overload
-def expect_success(result: IntegrateResult) -> IntegrateSuccess: ...
-def expect_success(result: SolveResult | IntegrateResult) -> SolveSuccess | IntegrateSuccess:
+def expect_success(result: IntegrateResult) -> IntegrateSuccess | TangentSuccess: ...
+def expect_success(result: Outcome) -> SolveSuccess | DenseSolveSuccess | IntegrateSuccess | TangentSuccess:
     """``result``'s success; an ``AssertionError`` with the failure's message if it failed."""
     if isinstance(result, SolveFailure | IntegrateFailure):
         raise AssertionError(f"the integration failed: {result.message}")
@@ -154,7 +155,7 @@ def expect_success(result: SolveResult | IntegrateResult) -> SolveSuccess | Inte
 
 def scipy_status(result: AnyResult) -> int:
     """SciPy's ``status`` code of ``result``: 0 at the end, 1 at a terminal event, negative on failure."""
-    if isinstance(result, SolveSuccess | IntegrateSuccess):
+    if isinstance(result, SolveSuccess | DenseSolveSuccess | IntegrateSuccess | TangentSuccess):
         return int(result.stop)
     if isinstance(result, SolveFailure | IntegrateFailure):
         return int(result.reason)
@@ -163,14 +164,14 @@ def scipy_status(result: AnyResult) -> int:
 
 def event_times(result: AnyResult) -> list[FloatArray]:
     """The located events' times, one array per event function (none without events)."""
-    if isinstance(result, SolveSuccess | SolveFailure | IntegrateSuccess | IntegrateFailure):
+    if isinstance(result, Outcome):
         return [log.t for log in result.events]
     return [] if result.t_events is None else list(result.t_events)
 
 
 def event_states(result: AnyResult) -> list[FloatArray]:
     """The states at the located events, one array per event function (none without events)."""
-    if isinstance(result, SolveSuccess | SolveFailure | IntegrateSuccess | IntegrateFailure):
+    if isinstance(result, Outcome):
         return [log.y for log in result.events]
     return [] if result.y_events is None else list(result.y_events)
 

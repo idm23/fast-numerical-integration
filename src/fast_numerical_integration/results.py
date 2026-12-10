@@ -126,10 +126,27 @@ class SolveSuccess:
 
 
 @dataclass(frozen=True, eq=False)
-class DenseSolveSuccess(SolveSuccess):
-    """A successful trajectory with its interpolant (``dense_output=True``)."""
+class DenseSolveSuccess:
+    """A successful trajectory with its interpolant (``dense_output=True``).
 
+    It has :class:`SolveSuccess`'s fields and ``sol``; the two are separate classes, not a
+    class and its subclass.
+    """
+
+    t: FloatArray
+    y: FloatArray
+    stop: Stop
+    events: tuple[EventLog, ...]
+    resets: Resets
+    nfev: int
+    n_accepted: int
+    n_rejected: int
+    #: The interpolant over the whole interval.
     sol: "OdeSolution"
+
+    @property
+    def message(self) -> str:
+        return self.stop.message
 
 
 @dataclass(frozen=True, eq=False)
@@ -175,13 +192,31 @@ class IntegrateSuccess:
 
 
 @dataclass(frozen=True, eq=False)
-class TangentSuccess(IntegrateSuccess):
-    """A successful :func:`integrate_tangent`: the end point and the tangent there."""
+class TangentSuccess:
+    """A successful :func:`integrate_tangent`: the end point and the tangent there.
 
+    It has :class:`IntegrateSuccess`'s fields and the tangent's; the two are separate classes,
+    not a class and its subclass.
+    """
+
+    t: float
+    y: FloatArray
+    stop: Stop
+    events: tuple[EventLog, ...]
+    resets: Resets
+    nfev: int
+    n_accepted: int
+    n_rejected: int
+    n_event_records: int
+    gil_released: bool
     #: The tangent (sensitivity) at the end, shape ``(n, k)``.
     X: FloatArray
     n_jac: int
     n_tangent_pieces: int
+
+    @property
+    def message(self) -> str:
+        return self.stop.message
 
 
 @dataclass(frozen=True, eq=False)
@@ -227,7 +262,14 @@ class BatchResult:
         return self.status >= 0
 
 
-SolveResult: TypeAlias = SolveSuccess | SolveFailure
+#: Any solve's result, with dense output or without. The unions, not subclassing, say
+#: which results stand in for which.
+SolveResult: TypeAlias = SolveSuccess | DenseSolveSuccess | SolveFailure
+#: A solve's result with ``dense_output=True``.
 DenseSolveResult: TypeAlias = DenseSolveSuccess | SolveFailure
-IntegrateResult: TypeAlias = IntegrateSuccess | IntegrateFailure
+#: Any integration's end point, with a tangent or without.
+IntegrateResult: TypeAlias = IntegrateSuccess | TangentSuccess | IntegrateFailure
+#: :func:`integrate_tangent`'s result.
 TangentResult: TypeAlias = TangentSuccess | IntegrateFailure
+#: Any one integration's result (not a batch's).
+Outcome: TypeAlias = SolveResult | IntegrateResult
