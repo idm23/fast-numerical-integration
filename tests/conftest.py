@@ -17,12 +17,14 @@ import pytest
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add ``--runslow``."""
     parser.addoption(
         "--runslow", action="store_true", default=False, help="run tests marked slow"
     )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip the tests marked slow unless ``--runslow`` is given."""
     if config.getoption("--runslow"):
         return
     skip_slow = pytest.mark.skip(reason="slow test; use --runslow to run")

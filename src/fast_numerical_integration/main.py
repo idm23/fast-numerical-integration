@@ -22,7 +22,18 @@ DEFAULT_OUTPUT = _REPO_ROOT / "outputs" / "figure_eight.png"
 
 
 def main(output_path: str | Path = DEFAULT_OUTPUT) -> int:
-    """Solve one period of the figure-eight orbit and save a trajectory PNG."""
+    """Solve one period of the figure-eight orbit and save a trajectory PNG.
+
+    Parameters
+    ----------
+    output_path : str | Path, default DEFAULT_OUTPUT
+        Where the PNG is written.
+
+    Returns
+    -------
+    int
+        The process's exit code.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     system = figure_eight_system()
 

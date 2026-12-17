@@ -33,6 +33,7 @@ def _solve_one_period() -> tuple[ThreeBodySystem, ScipyResult]:
 
 
 def test_center_of_mass_starts_at_origin() -> None:
+    """The centre of mass starts at rest at the origin."""
     y0, masses, _, _ = figure_eight_initial_conditions()
     positions = y0[:6].reshape(3, 2)
     velocities = y0[6:].reshape(3, 2)
@@ -43,6 +44,7 @@ def test_center_of_mass_starts_at_origin() -> None:
 
 
 def test_energy_conserved_over_one_period() -> None:
+    """Energy is conserved over one period."""
     system, sol = _solve_one_period()
     energies = np.array([system.energy(sol.y[:, i]) for i in range(sol.y.shape[1])])
     drift = np.max(np.abs(energies - energies[0]))
@@ -50,18 +52,21 @@ def test_energy_conserved_over_one_period() -> None:
 
 
 def test_trajectories_stay_bounded() -> None:
+    """The bodies stay inside the figure-eight's box."""
     _, sol = _solve_one_period()
     positions = sol.y[:6]
     assert np.all(np.abs(positions) < 2.0), "figure-eight orbit escaped expected box"
 
 
 def test_figure_eight_is_periodic() -> None:
+    """The orbit returns to its start after one period."""
     system, sol = _solve_one_period()
     # After exactly one period the choreography returns near its start.
     assert np.allclose(sol.y[:, -1], system.y0, atol=1e-2)
 
 
 def test_rhs_shape_and_velocity_block() -> None:
+    """The first half of the derivative is the velocities."""
     y0, masses, g, _ = figure_eight_initial_conditions()
     dydt = three_body_rhs(0.0, y0, masses, g)
     assert dydt.shape == y0.shape

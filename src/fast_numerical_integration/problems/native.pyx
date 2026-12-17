@@ -545,6 +545,7 @@ cdef class DotProductEvent(EventFunction):
 
     @property
     def value(self):
+        """Level that the dot product crosses."""
         return self._params[0]
 
     cdef int check_size(self, Py_ssize_t n) except -1:
@@ -571,4 +572,5 @@ cdef class TimeEvent(EventFunction):
 
     @property
     def t_event(self):
+        """Time at which the event fires."""
         return self._params[0]

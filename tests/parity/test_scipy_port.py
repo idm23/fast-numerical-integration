@@ -21,10 +21,9 @@ Two deliberate adaptations, both noted where they occur:
 
 from collections.abc import Callable, Sequence
 from itertools import product
-from typing import TYPE_CHECKING, Literal, TypedDict, Unpack, cast, overload
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
-import numpy.typing as npt
 import pytest
 from numpy.testing import (
     assert_,
@@ -39,130 +38,42 @@ from scipy.integrate import solve_ivp as scipy_solve_ivp
 from fast_numerical_integration import tableaus
 from fast_numerical_integration.events import Event
 from fast_numerical_integration.integrators import (
-    DOP853,
-    RK23,
-    RK45,
-    Events,
     MethodName,
-    OdeSolution,
-    RhsFunction,
     solve_ivp,
 )
 from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.testing import (
-    ScipyResult,
     event_states,
     event_times,
     expect_success,
-    matched_solve_ivp,
     scipy_status,
 )
 from fast_numerical_integration.types import FloatArray
 
 if TYPE_CHECKING:
     from fast_numerical_integration.integrators import MethodConstructor
-    from fast_numerical_integration.results import DenseSolveResult, SolveResult
-
-METHODS: list[MethodName] = ["RK23", "RK45", "DOP853"]
-#: The methods' constructors, as SciPy's solver classes are used.
-CONSTRUCTORS: "list[MethodConstructor]" = [RK23, RK45, DOP853]
-NAMES: "dict[MethodConstructor, MethodName]" = {RK23: "RK23", RK45: "RK45", DOP853: "DOP853"}
-
-
-# --- helpers (verbatim from scipy's test_ivp.py) ------------------------------
-
-def fun_zero(t: float, y: FloatArray) -> FloatArray:
-    return np.zeros_like(y)
-
-
-def fun_linear(t: float, y: FloatArray) -> FloatArray:
-    return np.array([-y[0] - 5 * y[1], y[0] + y[1]])
-
-
-def sol_linear(t: FloatArray | float) -> FloatArray:
-    return np.vstack((-5 * np.sin(2 * t), 2 * np.cos(2 * t) + np.sin(2 * t)))
-
-
-def fun_rational(t: float, y: FloatArray) -> FloatArray:
-    return np.array([y[1] / t, y[1] * (y[0] + 2 * y[1] - 1) / (t * (y[0] - 1))])
-
-
-def fun_rational_vectorized(t: float, y: FloatArray) -> FloatArray:
-    return np.vstack((y[1] / t, y[1] * (y[0] + 2 * y[1] - 1) / (t * (y[0] - 1))))
-
-
-def jac_rational(t: float, y: FloatArray) -> FloatArray:
-    return np.array([
-        [0, 1 / t],
-        [-2 * y[1] ** 2 / (t * (y[0] - 1) ** 2), (y[0] + 4 * y[1] - 1) / (t * (y[0] - 1))],
-    ])
-
-
-def sol_rational(t: FloatArray | float) -> FloatArray:
-    return np.asarray((t / (t + 10), 10 * t / (t + 10) ** 2))
-
-
-def compute_error(y: FloatArray, y_true: FloatArray, rtol: float, atol: float) -> FloatArray:
-    e = (y - y_true) / (atol + rtol * np.abs(y_true))
-    return np.linalg.norm(e, axis=0) / np.sqrt(e.shape[0])
-
-
-class _Options(TypedDict, total=False):
-    method: MethodName
-    t_eval: npt.ArrayLike | None
-    vectorized: bool
-    args: Sequence[float]
-    first_step: float | None
-    max_step: float
-    rtol: npt.ArrayLike
-    atol: npt.ArrayLike
-
-
-@overload
-def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events, dense_output: Literal[True],
-         **options: Unpack[_Options]) -> tuple["DenseSolveResult", ScipyResult]: ...
-@overload
-def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: None = None,
-         dense_output: Literal[True], **options: Unpack[_Options]) -> tuple["DenseSolveResult", ScipyResult]: ...
-@overload
-def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events, dense_output: bool = False,
-         **options: Unpack[_Options]) -> tuple["SolveResult", ScipyResult]: ...
-@overload
-def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: None = None,
-         dense_output: bool = False, **options: Unpack[_Options]) -> tuple[SolveResult, ScipyResult]: ...
-def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events | None = None,
-         dense_output: bool = False, **options: Unpack[_Options]) -> tuple[SolveResult, ScipyResult]:
-    """Run our engine, stock scipy, and scipy with our summation order.
-
-    Status, message, event counts and times must agree with stock scipy. RHS
-    evaluation count and output shape must agree *exactly* with the
-    matched-order run, which is bit-identical to ours on every platform;
-    stock scipy's counts can move with platform rounding. Returns
-    (ours, stock scipy's).
-    """
-    ref: ScipyResult = scipy_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
-    matched = matched_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
-    res = solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, **options)
-    assert scipy_status(res) == ref.status
-    assert res.message == ref.message
-    assert res.nfev == matched.nfev
-    assert res.nfev == pytest.approx(ref.nfev, rel=0.1, abs=12)
-    assert np.shape(res.t) == np.shape(matched.t) or (np.size(res.t) == 0 and len(matched.t) == 0)
-    assert np.shape(res.y) == np.shape(matched.y) or (np.size(res.y) == 0 and len(matched.y) == 0)
-    if ref.t_events is None:
-        assert not res.events
-    else:
-        assert bool(res.events)
-        assert [te.shape for te in event_times(res)] == [te.shape for te in ref.t_events]
-        for te, te_ref in zip(event_times(res), ref.t_events, strict=True):
-            assert_allclose(te, te_ref, rtol=1e-6, atol=1e-9)
-    return res, ref
-
+    from fast_numerical_integration.results import SolveResult
+from tests.parity.scipy_port import (
+    CONSTRUCTORS,
+    METHODS,
+    NAMES,
+    both,
+    compute_error,
+    constant_segments,
+    fun_linear,
+    fun_rational,
+    fun_rational_vectorized,
+    fun_zero,
+    jac_rational,
+    sol_linear,
+    sol_rational,
+)
 
 # --- test_rk.py -----------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ["RK23", "RK45"])
 def test_coefficient_properties(name: str) -> None:
+    """The tableaus satisfy the consistency conditions."""
     b = getattr(tableaus, f"{name}_B")
     a = getattr(tableaus, f"{name}_A")
     c = getattr(tableaus, f"{name}_C")
@@ -171,12 +82,14 @@ def test_coefficient_properties(name: str) -> None:
 
 
 def test_coefficient_properties_dop853() -> None:
+    """DOP853's tableau satisfies the consistency conditions."""
     assert_allclose(np.sum(tableaus.DOP853_B), 1, rtol=1e-15)
     assert_allclose(np.sum(tableaus.DOP853_A, axis=1), tableaus.DOP853_C, rtol=1e-14)
 
 
 @pytest.mark.parametrize("make_solver", CONSTRUCTORS)
 def test_error_estimation(make_solver: "MethodConstructor") -> None:
+    """The error estimate accepts a step whose error is small."""
     # Adapted: scipy inspects the private ``_estimate_error``. We check the same
     # property through behaviour: with first_step=0.2 on y' = y, the first step
     # is accepted with an actual error well inside the tolerance it reports.
@@ -191,6 +104,7 @@ def test_error_estimation(make_solver: "MethodConstructor") -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_duplicate_timestamps(method: MethodName) -> None:
+    """A terminal event at a step's end does not duplicate its time."""
     def upward_cannon(t: float, y: FloatArray) -> list[float]:
         return [y[1], -9.80665]
 
@@ -219,6 +133,7 @@ def test_duplicate_timestamps(method: MethodName) -> None:
 
 
 def test_integration() -> None:
+    """The solution stays within the tolerance of the exact one."""
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -254,6 +169,7 @@ def test_integration() -> None:
 
 
 def test_integration_jac_warns_like_scipy() -> None:
+    """Passing ``jac`` to an explicit method warns."""
     # scipy's test passes jac= to every method; for RK methods it only warns.
     msg = "The following arguments have no effect for a chosen solver: `jac`"
     for method in METHODS:
@@ -265,196 +181,9 @@ def test_integration_jac_warns_like_scipy() -> None:
             untyped_solve_ivp(fun_rational, [5, 9], [1 / 3, 2 / 9], method=method, jac=jac_rational)
 
 
-def _rational_events() -> tuple[Event[[]], Event[[]], Event[[]]]:
-    def event_rational_1(t: float, y: FloatArray) -> float:
-        return y[0] - y[1] ** 0.7
-
-    def event_rational_2(t: float, y: FloatArray) -> float:
-        return y[1] ** 0.6 - y[0]
-
-    def event_rational_3(t: float, y: FloatArray) -> float:
-        return t - 7.4
-
-    return Event(event_rational_1), Event(event_rational_2), Event(event_rational_3, terminal=True)
-
-
-@pytest.mark.parametrize("method", METHODS)
-def test_events_forward(method: MethodName) -> None:
-    event_rational_1, event_rational_2, event_rational_3 = _rational_events()
-
-    res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 1)
-    assert_equal(res.events[1].t.size, 1)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_(7.3 < res.events[1].t[0] < 7.7)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert_equal(res.events[1].y.shape, (1, 2))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
-
-    event_rational_1.direction = 1
-    event_rational_2.direction = 1
-    res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 1)
-    assert_equal(res.events[1].t.size, 0)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert_equal(res.events[1].y.shape, (0,))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-
-    event_rational_1.direction = -1
-    event_rational_2.direction = -1
-    res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 0)
-    assert_equal(res.events[1].t.size, 1)
-    assert_(7.3 < res.events[1].t[0] < 7.7)
-    assert_equal(res.events[0].y.shape, (0,))
-    assert_equal(res.events[1].y.shape, (1, 2))
-    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
-
-    event_rational_1.direction = 0
-    event_rational_2.direction = 0
-    res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
-                  events=(event_rational_1, event_rational_2, event_rational_3),
-                  dense_output=True)
-    assert_equal(scipy_status(res), 1)
-    assert_equal(res.events[0].t.size, 1)
-    assert_equal(res.events[1].t.size, 0)
-    assert_equal(res.events[2].t.size, 1)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_(7.3 < res.events[2].t[0] < 7.5)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert_equal(res.events[1].y.shape, (0,))
-    assert_equal(res.events[2].y.shape, (1, 2))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-    assert np.isclose(event_rational_3(res.events[2].t[0], res.events[2].y[0]), 0)
-
-    res, _ = both(fun_rational, [5, 8], [1 / 3, 2 / 9], method=method,
-                  events=event_rational_1, dense_output=True)
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 1)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-
-    # Termination by event doesn't break interpolants.
-    tc = np.linspace(res.t[0], res.t[-1])
-    e = compute_error(expect_success(res).sol(tc), sol_rational(tc), 1e-3, 1e-6)
-    assert_(np.all(e < 5))
-    assert np.allclose(sol_rational(res.events[0].t[0]), res.events[0].y[0], rtol=1e-3, atol=1e-6)
-
-
-@pytest.mark.parametrize("method", METHODS)
-def test_events_backward(method: MethodName) -> None:
-    event_rational_1, event_rational_2, event_rational_3 = _rational_events()
-
-    res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 1)
-    assert_equal(res.events[1].t.size, 1)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_(7.3 < res.events[1].t[0] < 7.7)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert_equal(res.events[1].y.shape, (1, 2))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
-
-    event_rational_1.direction = -1
-    event_rational_2.direction = -1
-    res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 1)
-    assert_equal(res.events[1].t.size, 0)
-    assert_(5.3 < res.events[0].t[0] < 5.7)
-    assert_equal(res.events[0].y.shape, (1, 2))
-    assert_equal(res.events[1].y.shape, (0,))
-    assert np.isclose(event_rational_1(res.events[0].t[0], res.events[0].y[0]), 0)
-
-    event_rational_1.direction = 1
-    event_rational_2.direction = 1
-    res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
-                  events=(event_rational_1, event_rational_2))
-    assert_equal(scipy_status(res), 0)
-    assert_equal(res.events[0].t.size, 0)
-    assert_equal(res.events[1].t.size, 1)
-    assert_(7.3 < res.events[1].t[0] < 7.7)
-    assert_equal(res.events[0].y.shape, (0,))
-    assert_equal(res.events[1].y.shape, (1, 2))
-    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
-
-    event_rational_1.direction = 0
-    event_rational_2.direction = 0
-    res, _ = both(fun_rational, [8, 5], [4 / 9, 20 / 81], method=method,
-                  events=(event_rational_1, event_rational_2, event_rational_3),
-                  dense_output=True)
-    assert_equal(scipy_status(res), 1)
-    assert_equal(res.events[0].t.size, 0)
-    assert_equal(res.events[1].t.size, 1)
-    assert_equal(res.events[2].t.size, 1)
-    assert_(7.3 < res.events[1].t[0] < 7.7)
-    assert_(7.3 < res.events[2].t[0] < 7.5)
-    assert_equal(res.events[0].y.shape, (0,))
-    assert_equal(res.events[1].y.shape, (1, 2))
-    assert_equal(res.events[2].y.shape, (1, 2))
-    assert np.isclose(event_rational_2(res.events[1].t[0], res.events[1].y[0]), 0)
-    assert np.isclose(event_rational_3(res.events[2].t[0], res.events[2].y[0]), 0)
-
-    tc = np.linspace(res.t[-1], res.t[0])
-    e = compute_error(expect_success(res).sol(tc), sol_rational(tc), 1e-3, 1e-6)
-    assert_(np.all(e < 5))
-    assert np.allclose(sol_rational(res.events[1].t[0]), res.events[1].y[0], rtol=1e-3, atol=1e-6)
-    assert np.allclose(sol_rational(res.events[2].t[0]), res.events[2].y[0], rtol=1e-3, atol=1e-6)
-
-
-def _get_harmonic_oscillator() -> tuple[Callable[[float, FloatArray], list[float]], Event[[]]]:
-    def f(t: float, y: FloatArray) -> list[float]:
-        return [y[1], -y[0]]
-
-    def event(t: float, y: FloatArray) -> float:
-        return y[0]
-
-    return f, Event(event)
-
-
-@pytest.mark.parametrize("n_events", [3, 4])
-def test_event_terminal_integer(n_events: int) -> None:
-    f, event = _get_harmonic_oscillator()
-    event.terminal = n_events
-    res, _ = both(f, (0, 100), [1, 0], events=event)
-    assert len(res.events[0].t) == n_events
-    assert len(res.events[0].y) == n_events
-    assert_allclose(res.events[0].y[:, 0], 0, atol=1e-14)
-
-
-def test_event_terminal_iv() -> None:
-    f, event = _get_harmonic_oscillator()
-    args = (f, (0, 100), [1, 0])
-
-    event.terminal = cast("int", None)    # an invalid type, accepted as SciPy accepts it
-    res, _ = both(*args, events=event)
-    event.terminal = 0
-    ref, _ = both(*args, events=event)
-    assert_allclose(event_times(res), event_times(ref))
-
-    message = "The `terminal` attribute..."
-    event.terminal = -1
-    with pytest.raises(ValueError, match=message):
-        solve_ivp(*args, events=event)
-    event.terminal = cast("int", 3.5)
-    with pytest.raises(ValueError, match=message):
-        solve_ivp(*args, events=event)
-
-
 @pytest.mark.parametrize("method", CONSTRUCTORS)
 def test_max_step(method: "MethodConstructor") -> None:
+    """``max_step`` bounds every step."""
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -489,6 +218,7 @@ def test_max_step(method: "MethodConstructor") -> None:
 
 @pytest.mark.parametrize("method", CONSTRUCTORS)
 def test_first_step(method: "MethodConstructor") -> None:
+    """``first_step`` sets the first step."""
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -518,6 +248,7 @@ def test_first_step(method: "MethodConstructor") -> None:
 
 
 def test_t_eval() -> None:
+    """The solution is returned at the requested times."""
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -548,6 +279,7 @@ def test_t_eval() -> None:
 
 
 def test_t_eval_dense_output() -> None:
+    """Output times and the interpolant agree."""
     rtol = 1e-3
     atol = 1e-6
     y0 = [1 / 3, 2 / 9]
@@ -570,28 +302,8 @@ def test_t_eval_dense_output() -> None:
     assert_(np.all(e < 5))
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_t_eval_early_event(method: MethodName) -> None:
-    def at_seven(t: float, y: FloatArray) -> float:
-        return t - 7
-
-    early_event = Event(at_seven, terminal=True)
-
-    t_eval = np.linspace(7.5, 9, 16)
-    res, ref = both(fun_rational, [5, 9], [1 / 3, 2 / 9], rtol=1e-3, atol=1e-6,
-                    method=method, t_eval=t_eval, events=early_event)
-    assert scipy_status(res) >= 0
-    assert res.message == "A termination event occurred."
-    assert scipy_status(res) == 1
-    # Adapted: scipy returns empty *lists* here (`not res.t`); we return empty arrays.
-    assert not ref.t and not ref.y
-    assert res.t.size == 0 and res.y.size == 0
-    assert len(event_times(res)) == 1
-    assert res.events[0].t.size == 1
-    assert res.events[0].t[0] == 7
-
-
 def test_no_integration() -> None:
+    """An empty interval returns the initial state."""
     for method in METHODS:
         sol, _ = both(lambda t, y: -y, [4, 4], [2, 3], method=method, dense_output=True)
         assert_equal(expect_success(sol).sol(4), [2, 3])
@@ -599,6 +311,7 @@ def test_no_integration() -> None:
 
 
 def test_no_integration_class() -> None:
+    """A stepper on an empty interval finishes at once."""
     for method in CONSTRUCTORS:
         solver = method(lambda t, y: -y, 0.0, [10.0, 0.0], 0.0)
         solver.step()
@@ -616,6 +329,7 @@ def test_no_integration_class() -> None:
 
 
 def test_empty() -> None:
+    """A system without states is integrated."""
     def fun(t: float, y: FloatArray) -> FloatArray:
         return np.zeros((0,))
 
@@ -627,25 +341,16 @@ def test_empty() -> None:
             assert_equal(sol.sol([1, 2, 3]), np.zeros((0, 3)))
 
 
-def _constant_segments(ts: Sequence[float], values: Sequence[Sequence[float]]) -> OdeSolution:
-    """OdeSolution whose segments are constant (scipy's ConstantDenseOutput)."""
-    times = np.asarray(ts, dtype=float)
-    segments = [np.atleast_1d(np.asarray(v, dtype=float)) for v in values]
-    n = segments[0].size
-    ncoef = 4
-    rows = [np.concatenate(([t_old, 0.0], v, np.zeros(ncoef * n)))
-            for t_old, v in zip(times[:-1], segments, strict=True)]
-    return OdeSolution(times, np.array(rows), 0, n, ncoef)
-
-
 def test_constant_dense_output() -> None:
+    """A constant segment returns its value at any time."""
     # Adapted: scipy's private ConstantDenseOutput is a zero-length segment here.
-    sol = _constant_segments([0, 1], [[1, 2]])
+    sol = constant_segments([0, 1], [[1, 2]])
     assert_allclose(sol(1.5), [1, 2])
     assert_allclose(sol([1, 1.5, 2]), [[1, 1, 1], [2, 2, 2]])
 
 
 def test_classes() -> None:
+    """The steppers expose SciPy's attributes."""
     y0 = [1 / 3, 2 / 9]
     for make_solver in CONSTRUCTORS:
         solver = make_solver(fun_rational, 5, y0, np.inf)
@@ -678,7 +383,8 @@ def test_classes() -> None:
 
 
 def test_ode_solution() -> None:
-    sol = _constant_segments([0, 2, 5], [[-1], [1]])
+    """Evaluation picks the right segment at the breakpoints."""
+    sol = constant_segments([0, 2, 5], [[-1], [1]])
     assert_equal(sol(-1), [-1])
     assert_equal(sol(1), [-1])
     assert_equal(sol(2), [-1])
@@ -688,7 +394,7 @@ def test_ode_solution() -> None:
     assert_equal(sol([0, 6, -2, 1.5, 4.5, 2.5, 5, 5.5, 2]),
                  np.array([[-1, 1, -1, -1, 1, 1, 1, 1, -1]]))
 
-    sol = _constant_segments([10, 4, -3], [[-1], [1]])
+    sol = constant_segments([10, 4, -3], [[-1], [1]])
     assert_equal(sol(11), [-1])
     assert_equal(sol(10), [-1])
     assert_equal(sol(5), [-1])
@@ -698,7 +404,7 @@ def test_ode_solution() -> None:
     assert_equal(sol(-4), [1])
     assert_equal(sol([12, -5, 10, -3, 6, 1, 4]), np.array([[-1, 1, -1, 1, -1, 1, -1]]))
 
-    sol = _constant_segments([1, 1], [[10]])
+    sol = constant_segments([1, 1], [[10]])
     assert_equal(sol(0), [10])
     assert_equal(sol(1), [10])
     assert_equal(sol(2), [10])
@@ -706,6 +412,7 @@ def test_ode_solution() -> None:
 
 
 def test_args() -> None:
+    """``args`` reach the right-hand side and the events."""
     # Adapted: scipy uses Radau + jac here; we use DOP853 at the same tolerances.
     def sys3(t: float, w: FloatArray, omega: float, k: int, zfinal: float) -> list[float]:
         x, y, z = w
@@ -764,6 +471,7 @@ def test_args() -> None:
 
 
 def test_array_rtol() -> None:
+    """An array ``rtol`` is used, and clipped with a warning where too small."""
     def f(t: float, y: FloatArray) -> tuple[float, float]:
         return y[0], y[1]
 
@@ -779,6 +487,7 @@ def test_array_rtol() -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_integration_zero_rhs(method: MethodName) -> None:
+    """A zero right-hand side keeps the state constant."""
     result, _ = both(fun_zero, [0, 10], np.ones(3), method=method)
     assert_(scipy_status(result) >= 0)
     assert_equal(scipy_status(result), 0)
@@ -786,6 +495,7 @@ def test_integration_zero_rhs(method: MethodName) -> None:
 
 
 def test_args_single_value() -> None:
+    """A scalar ``args`` raises a helpful error."""
     def fun_with_arg(t: float, y: FloatArray, a: float) -> FloatArray:
         return a * y
 
@@ -799,6 +509,7 @@ def test_args_single_value() -> None:
 
 @pytest.mark.parametrize("f0_fill", [np.nan, np.inf])
 def test_initial_state_finiteness(f0_fill: float) -> None:
+    """A non-finite initial state raises."""
     msg = "All components of the initial state `y0` must be finite."
     with pytest.raises(ValueError, match=msg):
         solve_ivp(fun_zero, [0, 10], np.full(3, f0_fill))
@@ -806,6 +517,7 @@ def test_initial_state_finiteness(f0_fill: float) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_zero_interval(method: MethodName) -> None:
+    """An empty interval succeeds."""
     def f(t: float, y: FloatArray) -> FloatArray:
         return 2 * y
 
@@ -816,6 +528,7 @@ def test_zero_interval(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_tbound_respected_small_interval(method: MethodName) -> None:
+    """The right-hand side is never called past a short interval."""
     small = 1e-4
 
     def f(t: float, y: FloatArray) -> FloatArray:
@@ -829,6 +542,7 @@ def test_tbound_respected_small_interval(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_tbound_respected_larger_interval(method: MethodName) -> None:
+    """The right-hand side is never called past the interval."""
     def potential(r: float) -> float:
         return -11 / r + 10 * r / (0.05 + r ** 2)
 
@@ -848,6 +562,7 @@ def test_tbound_respected_larger_interval(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_tbound_respected_oscillator(method: MethodName) -> None:
+    """The first step does not overshoot the interval."""
     def reactions_func(t: float, y: FloatArray) -> FloatArray:
         if t > 205:
             raise ValueError("Called outside interval")
@@ -862,6 +577,7 @@ def test_tbound_respected_oscillator(method: MethodName) -> None:
 @pytest.mark.parametrize("make_solver", CONSTRUCTORS)
 @pytest.mark.parametrize("t0,t_bound", [(5, 9), (5, 1)])
 def test_inital_maxstep(make_solver: "MethodConstructor", t0: float, t_bound: float) -> None:
+    """``max_step`` bounds the automatic first step."""
     # Adapted: scipy calls the private select_initial_step; we observe the
     # selected step through the solver's h_abs.
     y0 = np.array([1 / 3, 2 / 9])
@@ -872,6 +588,7 @@ def test_inital_maxstep(make_solver: "MethodConstructor", t0: float, t_bound: fl
 
 
 def test_linear_oscillator_exact() -> None:
+    """The linear oscillator matches its exact solution."""
     # fun_linear/sol_linear are defined in scipy's test module; exercise them here.
     for method in METHODS:
         res, _ = both(fun_linear, [0, 10], sol_linear(0.0).ravel(), method=method, rtol=1e-8, atol=1e-10)

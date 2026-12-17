@@ -18,6 +18,7 @@ LYAPUNOV = 0.906
 
 
 def test_divergence_rate_estimates_the_lyapunov_exponent() -> None:
+    """Nearby Lorenz solutions part at the Lyapunov rate."""
     p = catalog.get("lorenz")
     tq = np.linspace(0.0, 20.0, 401)
     a = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", rtol=1e-12, atol=1e-14, t_eval=tq)
@@ -43,6 +44,7 @@ def test_error_stays_inside_the_lyapunov_envelope(method: MethodName, rtol: floa
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853"])
 def test_stays_on_the_attractor(method: MethodName) -> None:
+    """A long Lorenz solution stays in the attractor's box."""
     sol = solve_ivp(Lorenz(), (0.0, 200.0), [-8.0, 8.0, 27.0], method=method, rtol=1e-6, atol=1e-9)
     assert scipy_status(sol) >= 0
     x, y, z = sol.y[:, sol.t > 1.0]

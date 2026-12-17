@@ -13,7 +13,7 @@ import pytest
 from fast_numerical_integration import integrators
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
-from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.problems.problem import Problem
 
 ORDERS: dict[MethodName, int] = {"RK23": 3, "RK45": 5, "DOP853": 8}
 PROBLEMS = ["B5", "A3", "D2", "E1"]

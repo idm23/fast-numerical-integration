@@ -74,6 +74,12 @@ def integrate_batch(OdeSystem system not None, t0, t1, y0, method="DOP853", *, d
         Start and end time per row (scalars broadcast).
     y0 : array_like, shape (m, n)
         Initial states.
+    method : {'RK23', 'RK45', 'DOP853'}
+        Integration method.
+    rtol, atol : float
+        Relative and absolute tolerances.
+    max_step : float
+        Largest step allowed.
     n_threads : int
         Split the rows over this many threads. Each chunk runs ``nogil``, so
         threads execute truly in parallel.

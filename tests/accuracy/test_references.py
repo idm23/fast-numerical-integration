@@ -25,6 +25,7 @@ CHECKS = {
 
 @pytest.mark.parametrize("name", list(CHECKS))
 def test_reference_agrees_with_radau(name: str) -> None:
+    """The computed references agree with SciPy's Radau."""
     p = catalog.get(name)
     t_end = CHECKS[name] or p.t_span[1]
     tq = np.linspace(p.t_span[0], t_end, 41)
@@ -40,6 +41,7 @@ def test_reference_agrees_with_radau(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["A5", "B1", "C5", "E3", "pleiades"])
 def test_reference_agrees_with_lsoda(name: str) -> None:
+    """The computed references agree with SciPy's LSODA."""
     p = catalog.get(name)
     lsoda = scipy_solve_ivp(p.rhs, p.t_span, p.y0, method="LSODA", rtol=1e-12, atol=1e-14)
     assert lsoda.success

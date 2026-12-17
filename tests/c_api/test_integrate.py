@@ -34,6 +34,7 @@ REVERSIBLE = {"A3", "B5", "C5", "D5", "E3", "arenstorf", "pleiades"}
 @pytest.mark.parametrize("name", PROBLEMS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
 def test_integrate_matches_solve_ivp_bit_for_bit(name: str, method: MethodName, backward: bool) -> None:
+    """The end point and the counts equal :func:`solve_ivp`'s exactly."""
     if backward and name not in REVERSIBLE:
         pytest.skip("not well-posed backward in time")
     p = catalog.get(name)
@@ -55,6 +56,7 @@ def test_integrate_matches_solve_ivp_bit_for_bit(name: str, method: MethodName, 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_integrate_events_match_solve_ivp(method: MethodName) -> None:
+    """The located events equal :func:`solve_ivp`'s."""
     sc = events.kepler_apsides(e=0.6, n_orbits=4)
     kw: MethodOptions = {"method": method, "rtol": 1e-9, "atol": 1e-12}
     ref = solve_ivp(sc.native(), sc.t_span, sc.y0, events=sc.native_events(), **kw)
@@ -69,6 +71,7 @@ def test_integrate_events_match_solve_ivp(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_integrate_terminal_event_endpoint(method: MethodName) -> None:
+    """A terminal event ends both drivers at the same state."""
     p = catalog.get("D3")
     stop = native.DotProductEvent([0, 1], [2, 3], direction=-1, terminal=2)   # 2nd apoapsis
     kw: MethodOptions = {"method": method, "rtol": 1e-10, "atol": 1e-13}
@@ -81,6 +84,7 @@ def test_integrate_terminal_event_endpoint(method: MethodName) -> None:
 
 
 def test_integrate_with_python_callables_keeps_the_gil() -> None:
+    """Python callables work, but keep the GIL."""
     p = catalog.get("B1")
 
     def ev(t: float, y: FloatArray) -> float:
@@ -99,6 +103,7 @@ def test_integrate_with_python_callables_keeps_the_gil() -> None:
 
 
 def test_integrate_python_exceptions_propagate() -> None:
+    """An exception in a callable reaches the caller."""
     def bad(t: float, y: FloatArray) -> Never:
         raise ZeroDivisionError("boom")
 
@@ -113,6 +118,7 @@ def test_integrate_python_exceptions_propagate() -> None:
 
 
 def test_integrate_record_capacity() -> None:
+    """Events beyond ``max_records`` are counted but not kept."""
     lin = native.LinearSystem([[0.0, 1.0], [-1.0, 0.0]])
     res = integrate(lin, (0.0, 20 * np.pi + 1.0), [0.0, 1.0], method="DOP853", rtol=1e-10,
                     atol=1e-12, events=ComponentCrossing(0), max_records=5)
@@ -142,6 +148,7 @@ def test_unstable_reverse_time_runs_match(method: MethodName) -> None:
 
 
 def test_integrate_blowup_reports_failure() -> None:
+    """A solution that blows up gives a failure at the singularity."""
     res = integrate(native.Quadratic(), (0.0, 2.0), [1.0], method="DOP853", rtol=1e-8, atol=1e-11)
     assert scipy_status(res) == -1 and scipy_status(res) < 0
     assert "step size" in res.message
@@ -149,6 +156,7 @@ def test_integrate_blowup_reports_failure() -> None:
 
 
 def test_integrate_validation() -> None:
+    """Invalid arguments raise."""
     k = native.Kepler2D()
     with pytest.raises(ValueError, match="expects 4"):
         integrate(k, (0, 1), [1.0, 0.0])
@@ -185,6 +193,7 @@ def test_threads_run_concurrently_and_agree() -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_batch_matches_individual_solves(method: MethodName) -> None:
+    """Each row of a batch equals its own integration."""
     p = catalog.get("D4")
     rng = np.random.default_rng(3)
     y0 = p.y0 + 0.01 * rng.standard_normal((12, 4))
@@ -212,6 +221,7 @@ def test_batch_multiple_shooting_segments_chain() -> None:
 
 
 def test_batch_threads_agree_with_serial() -> None:
+    """The number of threads does not change the results."""
     p = catalog.get("C5")
     rng = np.random.default_rng(0)
     y0 = p.y0 * (1 + 1e-4 * rng.standard_normal((40, 30)))
@@ -222,6 +232,7 @@ def test_batch_threads_agree_with_serial() -> None:
 
 
 def test_batch_requires_native_system() -> None:
+    """A batch rejects a Python right-hand side."""
     from fast_numerical_integration.integrators import PythonOdeSystem
 
     with pytest.raises(TypeError, match="native"):

@@ -11,11 +11,12 @@ import numpy as np
 import pytest
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
-from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems import catalog, orbits
 from fast_numerical_integration.three_body import figure_eight_system
 
 
 def test_figure_eight_returns_each_period() -> None:
+    """The figure-eight orbit closes after each of fifty periods."""
     fe = figure_eight_system()
     p = catalog.get("figure_eight_long")
     tq = fe.period * np.arange(0, 51)
@@ -30,8 +31,9 @@ def test_figure_eight_returns_each_period() -> None:
 
 
 def test_arenstorf_is_unstable_but_jacobi_constant_holds() -> None:
+    """Arenstorf's orbit departs while its Jacobi constant holds."""
     p = catalog.get("arenstorf_long")
-    period = catalog.ARENSTORF_PERIOD
+    period = orbits.ARENSTORF_PERIOD
     tq = period * np.arange(0, 6)
     sol = solve_ivp(p.native(), p.t_span, p.y0, method="DOP853", rtol=1e-12, atol=1e-14, t_eval=tq)
     closure = np.max(np.abs(sol.y - p.y0[:, None]), axis=0)[1:]
@@ -39,12 +41,13 @@ def test_arenstorf_is_unstable_but_jacobi_constant_holds() -> None:
     # Exponential growth: each period multiplies the closure error by >> 1.
     growth = closure[1:] / closure[:-1]
     assert np.all(growth > 5), f"per-period growth {growth}"
-    jacobi = catalog.jacobi_constant(sol.y)
+    jacobi = orbits.jacobi_constant(sol.y)
     assert np.max(np.abs(jacobi - jacobi[0])) < 1e-8
 
 
 @pytest.mark.parametrize("method", ["RK45", "DOP853"])
 def test_arenstorf_closure_improves_with_tolerance(method: MethodName) -> None:
+    """The closing error falls with the tolerance."""
     p = catalog.get("arenstorf")
     closure = []
     for rtol in (1e-6, 1e-9, 1e-12):

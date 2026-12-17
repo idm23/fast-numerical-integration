@@ -90,20 +90,25 @@ cdef class NBodyGravity(OdeSystem):
 
     @property
     def n_bodies(self):
+        """Number of point masses."""
         return self.data.n_bodies
 
     @property
     def n_dims(self):
+        """Number of spatial dimensions."""
         return self.data.n_dims
 
     @property
     def softening2(self):
+        """Square of the softening length."""
         return self.data.softening2
 
     @property
     def g(self):
+        """Gravitational constant (runtime parameter 0)."""
         return self._params[0]
 
     @property
     def masses_array(self):
+        """Copy of the masses (runtime parameters 1 onwards)."""
         return self.params[1:]

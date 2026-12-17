@@ -31,7 +31,7 @@ from scipy.integrate import solve_ivp as scipy_solve_ivp
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
-from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.problems.problem import Problem
 from fast_numerical_integration.testing import scipy_status, scipy_with_our_summation_order
 from fast_numerical_integration.types import MethodOptions
 
@@ -53,6 +53,7 @@ def _tolerances(method: MethodName) -> list[float]:
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", PROBLEM_PARAMS)
 def test_bit_identical_to_scipy_with_matched_summation_order(problem: Problem, method: MethodName) -> None:
+    """With the same summation order, every bit agrees."""
     nat = problem.native()
     for rtol in _tolerances(method):
         kw: MethodOptions = {"method": method, "rtol": rtol, "atol": rtol * 1e-3}
@@ -68,6 +69,7 @@ def test_bit_identical_to_scipy_with_matched_summation_order(problem: Problem, m
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", PROBLEM_PARAMS)
 def test_matches_stock_scipy(problem: Problem, method: MethodName) -> None:
+    """The results agree with stock SciPy's to rounding."""
     for rtol in _tolerances(method):
         kw: MethodOptions = {"method": method, "rtol": rtol, "atol": rtol * 1e-3}
         with warnings.catch_warnings():
@@ -102,6 +104,7 @@ def test_matches_stock_scipy(problem: Problem, method: MethodName) -> None:
 
 @pytest.mark.parametrize("problem", PROBLEM_PARAMS)
 def test_native_rhs_matches_numpy_rhs(problem: Problem) -> None:
+    """The native and NumPy right-hand sides agree along the solution."""
     t1 = problem.t_span[1] if not problem.expect_failure else 0.9
     ts = np.linspace(problem.t_span[0], t1, 9)
     ys = solve_ivp(problem.native(), (problem.t_span[0], t1), problem.y0, method="DOP853",

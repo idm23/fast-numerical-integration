@@ -24,23 +24,42 @@ class Parametrized(Protocol):
     """Runtime parameters, read and set by name order."""
 
     @property
-    def n_params(self) -> int: ...
+    def n_params(self) -> int:
+        """Number of parameters."""
+        ...
+
     @property
-    def param_names(self) -> tuple[str, ...]: ...
+    def param_names(self) -> tuple[str, ...]:
+        """The parameters' names, in order."""
+        ...
+
     @property
-    def params(self) -> FloatArray: ...
+    def params(self) -> FloatArray:
+        """The parameters' values (a copy); assign to change them."""
+        ...
+
     @params.setter
-    def params(self, value: npt.ArrayLike) -> None: ...
+    def params(self, value: npt.ArrayLike) -> None:
+        """The parameters' values (a copy); assign to change them."""
+        ...
 
 
 class RightHandSide(Parametrized, Protocol):
     """``dy/dt = f(t, y; params)``: what an :class:`OdeSystem` offers Python."""
 
     @property
-    def n_states(self) -> int: ...
+    def n_states(self) -> int:
+        """Number of states."""
+        ...
+
     @property
-    def has_native_fn(self) -> bool: ...
-    def __call__(self, t: float, y: npt.ArrayLike) -> FloatArray: ...
+    def has_native_fn(self) -> bool:
+        """True if a GIL-free C function is available."""
+        ...
+
+    def __call__(self, t: float, y: npt.ArrayLike) -> FloatArray:
+        """Evaluate ``dy/dt`` at ``(t, y)``."""
+        ...
 
 
 class EventGuard(Parametrized, Protocol):
@@ -50,13 +69,23 @@ class EventGuard(Parametrized, Protocol):
     direction: float
 
     @property
-    def has_native_fn(self) -> bool: ...
-    def __call__(self, t: float, y: npt.ArrayLike) -> float: ...
+    def has_native_fn(self) -> bool:
+        """True if a GIL-free C function is available."""
+        ...
+
+    def __call__(self, t: float, y: npt.ArrayLike) -> float:
+        """Evaluate ``g`` at ``(t, y)``."""
+        ...
 
 
 class StateReset(Protocol):
     """``y_after = r(event, t, y)`` at an event, or None to stop: what a :class:`ResetMap` offers."""
 
     @property
-    def has_native_fn(self) -> bool: ...
-    def __call__(self, event: int, t: float, y: npt.ArrayLike) -> FloatArray | None: ...
+    def has_native_fn(self) -> bool:
+        """True if a GIL-free C function is available."""
+        ...
+
+    def __call__(self, event: int, t: float, y: npt.ArrayLike) -> FloatArray | None:
+        """The state after event number ``event``, or None to stop."""
+        ...

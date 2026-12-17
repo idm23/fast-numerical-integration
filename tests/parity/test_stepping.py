@@ -38,6 +38,7 @@ def _decay(t: float, y: FloatArray, k: int) -> FloatArray:
 
 
 def test_vendored_tableaus_match_scipy() -> None:
+    """The tableaus equal SciPy's."""
     import scipy.integrate as si
 
     for m in ("RK23", "RK45"):
@@ -53,6 +54,7 @@ def test_vendored_tableaus_match_scipy() -> None:
 
 
 def test_native_rhs_matches_numpy_rhs() -> None:
+    """The native and NumPy right-hand sides agree at random states."""
     system = figure_eight_system()
     native = system.native_rhs()
     rng = np.random.default_rng(0)
@@ -65,6 +67,7 @@ def test_native_rhs_matches_numpy_rhs() -> None:
 @pytest.mark.parametrize("rtol,atol", TOLERANCES)
 @pytest.mark.parametrize("native", [True, False], ids=["native", "pyrhs"])
 def test_matches_scipy_step_for_step(method: MethodName, rtol: float, atol: float, native: bool) -> None:
+    """The steps and evaluations are SciPy's."""
     system = figure_eight_system()
     t_span = (0.0, system.period)
     ref = matched_solve_ivp(system.rhs, t_span, system.y0, method=method, rtol=rtol, atol=atol)
@@ -82,6 +85,7 @@ def test_matches_scipy_step_for_step(method: MethodName, rtol: float, atol: floa
 
 @pytest.mark.parametrize("method", METHODS)
 def test_exponential_decay_accuracy(method: MethodName) -> None:
+    """Exponential decay matches its closed form."""
     k = 1.7
     y0 = np.array([1.0, -2.0, 0.5])
     sol = solve_ivp(_decay, (0.0, 3.0), y0, method=method, rtol=1e-10, atol=1e-12, args=(k,))
@@ -91,6 +95,7 @@ def test_exponential_decay_accuracy(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_backward_integration_matches_scipy(method: MethodName) -> None:
+    """Backwards integration matches SciPy's."""
     y0 = np.array([1.0, 2.0])
     ref = matched_solve_ivp(_decay, (2.0, -1.0), y0, method=method, rtol=1e-8, atol=1e-10, args=(0.5,))
     sol = solve_ivp(_decay, (2.0, -1.0), y0, method=method, rtol=1e-8, atol=1e-10, args=(0.5,))
@@ -105,6 +110,7 @@ def test_backward_integration_matches_scipy(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_vector_atol_first_step_and_max_step(method: MethodName) -> None:
+    """Vector tolerances and step limits match SciPy's."""
     system = figure_eight_system()
     atol = np.linspace(1e-12, 1e-9, system.y0.size)
     t_span = (0.0, system.period)
@@ -119,6 +125,7 @@ def test_vector_atol_first_step_and_max_step(method: MethodName) -> None:
 
 
 def test_zero_length_interval_matches_scipy() -> None:
+    """An empty interval gives SciPy's result."""
     y0 = np.array([1.0, 2.0])
     ref = matched_solve_ivp(_decay, (1.0, 1.0), y0, args=(1.0,))
     sol = solve_ivp(_decay, (1.0, 1.0), y0, args=(1.0,))
@@ -128,6 +135,7 @@ def test_zero_length_interval_matches_scipy() -> None:
 
 
 def test_stepper_api() -> None:
+    """A stepper runs from start to finish."""
     system = figure_eight_system()
     solver = integrators.DOP853(system.native_rhs(), 0.0, system.y0, system.period, rtol=1e-8, atol=1e-10)
     assert solver.status == "running"
@@ -143,6 +151,7 @@ def test_stepper_api() -> None:
 
 
 def test_python_rhs_exceptions_propagate() -> None:
+    """An exception in the right-hand side reaches the caller."""
     def bad(t: float, y: FloatArray) -> Never:
         raise ZeroDivisionError("boom")
 
@@ -151,21 +160,25 @@ def test_python_rhs_exceptions_propagate() -> None:
 
 
 def test_python_rhs_wrong_size_rejected() -> None:
+    """A derivative of the wrong size raises."""
     with pytest.raises(ValueError, match="expected 2"):
         solve_ivp(lambda t, y: np.zeros(3), (0.0, 1.0), [1.0, 2.0])
 
 
 def test_base_system_is_abstract() -> None:
+    """The base system class cannot be evaluated."""
     with pytest.raises(NotImplementedError):
         solve_ivp(OdeSystem(), (0.0, 1.0), [1.0])
 
 
 def test_native_system_size_mismatch() -> None:
+    """An initial state of the wrong size raises."""
     with pytest.raises(ValueError, match="expects 12 states"):
         solve_ivp(NBodyGravity(np.ones(3)), (0.0, 1.0), np.zeros(4))
 
 
 def test_invalid_arguments() -> None:
+    """Invalid arguments raise."""
     with pytest.raises(ValueError, match="method"):
         solve_ivp(_decay, (0.0, 1.0), [1.0], method=cast("MethodName", "Radau"), args=(1.0,))
     with pytest.raises(ValueError, match="max_step"):

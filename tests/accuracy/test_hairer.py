@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
-from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems import catalog, orbits
 
 METHODS = ("RK23", "RK45", "DOP853")
 
@@ -18,6 +18,7 @@ def test_arenstorf_orbit_closes_after_one_period(rtol: float, bound: float) -> N
 
 
 def test_arenstorf_lower_order_methods_need_far_more_work() -> None:
+    """At a tight tolerance, work falls as the order rises."""
     p = catalog.get("arenstorf")
     nfev = {m: solve_ivp(p.native(), p.t_span, p.y0, method=m, rtol=1e-8, atol=1e-11).nfev
             for m in METHODS}
@@ -27,10 +28,11 @@ def test_arenstorf_lower_order_methods_need_far_more_work() -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_arenstorf_jacobi_constant(method: MethodName) -> None:
+    """The Arenstorf orbit keeps its Jacobi constant."""
     p = catalog.get("arenstorf")
     rtol = 1e-8
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)
-    jacobi = catalog.jacobi_constant(sol.y)
+    jacobi = orbits.jacobi_constant(sol.y)
     assert np.max(np.abs(jacobi - jacobi[0])) < 1e4 * rtol
 
 
@@ -50,6 +52,7 @@ def test_pleiades(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_brusselator_limit_cycle(method: MethodName) -> None:
+    """The Brusselator settles on its limit cycle."""
     p = catalog.get("brusselator")
     rtol = 1e-7
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)

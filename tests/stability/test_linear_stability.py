@@ -47,6 +47,7 @@ def stability_polynomial(method: MethodName) -> FloatArray:
 
 
 def real_stability_boundary(method: MethodName) -> float:
+    """Length of the method's stability interval on the negative real axis."""
     coeffs = stability_polynomial(method)
     xs = np.linspace(1e-3, 12.0, 400001)
     return float(xs[np.argmax(np.abs(polynomial.polyval(-xs, coeffs)) > 1.0)])
@@ -64,12 +65,14 @@ def test_stability_polynomial_matches_exp_to_order(method: MethodName, order: in
 
 @pytest.mark.parametrize("method,literature", [("RK23", 2.51), ("RK45", 3.31)])
 def test_real_stability_boundary_matches_literature(method: MethodName, literature: float) -> None:
+    """The stability intervals have their published lengths."""
     assert real_stability_boundary(method) == pytest.approx(literature, abs=0.01)
 
 
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("lam", [-1e2, -1e3, -1e4])
 def test_step_size_rides_the_stability_boundary(method: MethodName, lam: float) -> None:
+    """On a stiff problem the step settles at the stability limit."""
     x_star = real_stability_boundary(method)
     sol = solve_ivp(ProtheroRobinson(lam), (0.0, 10.0), [1.0], method=method, rtol=1e-3, atol=1e-6)
     assert scipy_status(sol) >= 0
@@ -84,6 +87,7 @@ def test_step_size_rides_the_stability_boundary(method: MethodName, lam: float) 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_work_is_independent_of_tolerance_when_stability_limited(method: MethodName) -> None:
+    """A looser tolerance does not save work on a stiff problem."""
     p = catalog.get("linear_stiff")
     nfev = [solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=r, atol=r * 1e-3).nfev
             for r in (1e-2, 1e-4)]

@@ -42,6 +42,7 @@ class Stop(IntEnum):
 
     @property
     def message(self) -> str:
+        """SciPy's message for this ending."""
         return _STOP_MESSAGES[self]
 
 
@@ -57,6 +58,7 @@ class FailureReason(IntEnum):
 
     @property
     def message(self) -> str:
+        """A sentence saying what went wrong."""
         return _FAILURE_MESSAGES[self]
 
 
@@ -99,7 +101,18 @@ class Resets:
 
     @classmethod
     def none(cls, n: int) -> "Resets":
-        """No resets, for a system of ``n`` states."""
+        """No resets, for a system of ``n`` states.
+
+        Parameters
+        ----------
+        n : int
+            Number of states.
+
+        Returns
+        -------
+        Resets
+            Empty records.
+        """
         return cls(t=np.empty(0), events=np.empty(0, dtype=np.intp), y_before=np.empty((0, n)),
                    y_after=np.empty((0, n)), count=0)
 
@@ -122,6 +135,7 @@ class SolveSuccess:
 
     @property
     def message(self) -> str:
+        """How the integration ended."""
         return self.stop.message
 
 
@@ -146,6 +160,7 @@ class DenseSolveSuccess:
 
     @property
     def message(self) -> str:
+        """How the integration ended."""
         return self.stop.message
 
 
@@ -164,6 +179,7 @@ class SolveFailure:
 
     @property
     def message(self) -> str:
+        """Why the integration failed."""
         return self.reason.message
 
 
@@ -188,6 +204,7 @@ class IntegrateSuccess:
 
     @property
     def message(self) -> str:
+        """How the integration ended."""
         return self.stop.message
 
 
@@ -216,6 +233,7 @@ class TangentSuccess:
 
     @property
     def message(self) -> str:
+        """How the integration ended."""
         return self.stop.message
 
 
@@ -236,6 +254,7 @@ class IntegrateFailure:
 
     @property
     def message(self) -> str:
+        """Why the integration failed."""
         return self.reason.message
 
 

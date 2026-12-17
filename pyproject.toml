@@ -107,6 +107,8 @@ enableTypeIgnoreComments = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Test helpers shared by several files import as `tests.<directory>.<module>`.
+pythonpath = ["."]
 # importlib mode lets test files in different directories share basenames
 # without __init__.py files.
 addopts = "--import-mode=importlib"

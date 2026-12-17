@@ -15,7 +15,7 @@ import pytest
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
-from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.problems.problem import Problem
 from fast_numerical_integration.results import DenseSolveSuccess, SolveResult
 from fast_numerical_integration.testing import scipy_status
 
@@ -35,6 +35,7 @@ def _solve(p: Problem, method: MethodName, rtol: float, dense_output: bool = Fal
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", DETEST)
 def test_global_error_bounded_by_tolerance(problem: Problem, method: MethodName) -> None:
+    """The end-point error stays within a fixed multiple of the tolerance."""
     for rtol in TOLERANCES:
         sol = _solve(problem, method, rtol)
         assert scipy_status(sol) >= 0
@@ -45,6 +46,7 @@ def test_global_error_bounded_by_tolerance(problem: Problem, method: MethodName)
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("problem", DETEST)
 def test_tighter_tolerance_is_more_accurate_and_costs_more(problem: Problem, method: MethodName) -> None:
+    """Tightening the tolerance cuts the error and adds evaluations."""
     errs, nfevs = [], []
     for rtol in TOLERANCES:
         sol = _solve(problem, method, rtol)

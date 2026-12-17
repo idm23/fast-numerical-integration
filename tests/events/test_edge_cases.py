@@ -40,10 +40,12 @@ METHODS: tuple[MethodName, ...] = ("RK23", "RK45", "DOP853")
 
 
 def zero_rhs(t: float, y: FloatArray) -> FloatArray:
+    """A right-hand side that is zero."""
     return np.zeros_like(y)
 
 
 def unit_drift(t: float, y: FloatArray) -> FloatArray:
+    """A right-hand side that is one."""
     return np.ones_like(y)
 
 
@@ -67,6 +69,7 @@ def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events
 def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events: Events,
          dense_output: bool = False, t_eval: npt.ArrayLike | None = None,
          **options: Unpack[MethodOptions]) -> tuple["SolveResult", ScipyResult]:
+    """Run our engine and SciPy, and require the same outcome."""
     ref = matched_solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, t_eval=t_eval, **options)
     res = solve_ivp(fun, t_span, y0, events=events, dense_output=dense_output, t_eval=t_eval, **options)
     assert scipy_status(res) == ref.status
@@ -82,6 +85,7 @@ def both(fun: RhsFunction, t_span: Sequence[float], y0: npt.ArrayLike, *, events
 
 @pytest.mark.parametrize("method", METHODS)
 def test_event_exactly_at_t0(method: MethodName) -> None:
+    """An event that is zero at the start is reported there."""
     # g(t0) = 0 and g increasing: scipy's rule (g <= 0 <= g_new) reports t0.
     res, _ = both(unit_drift, (0.0, 2.0), [0.0], method=method,
                   events=_event(lambda t, y: y[0]))
@@ -94,6 +98,7 @@ def test_event_exactly_at_t0(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_event_exactly_at_t_end(method: MethodName) -> None:
+    """An event that is zero at the end is reported there."""
     res, _ = both(zero_rhs, (0.0, 2.0), [1.0], method=method, events=_time_event(2.0))
     np.testing.assert_array_equal(res.events[0].t, [2.0])
     native = solve_ivp(zero_rhs, (0.0, 2.0), [1.0], method=method, events=TimeEvent(2.0))
@@ -102,6 +107,7 @@ def test_event_exactly_at_t_end(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_terminal_event_exactly_at_t_end(method: MethodName) -> None:
+    """A terminal event at the end stops the integration."""
     res, _ = both(zero_rhs, (0.0, 2.0), [1.0], method=method, events=_time_event(2.0, terminal=True))
     assert scipy_status(res) == 1
     assert res.t[-1] == 2.0
@@ -134,6 +140,7 @@ def test_simultaneous_events_ordered_and_truncated_at_terminal(method: MethodNam
 
 @pytest.mark.parametrize("method", METHODS)
 def test_simultaneous_events_backward(method: MethodName) -> None:
+    """Backwards, a terminal event hides the ones past it."""
     evs = [_time_event(-0.7), _time_event(-0.6, terminal=True), _time_event(-0.5)]
     res, _ = both(zero_rhs, (0.0, -10.0), [1.0], method=method, events=evs)
     assert scipy_status(res) == 1
@@ -144,6 +151,7 @@ def test_simultaneous_events_backward(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_two_terminal_events_earliest_wins(method: MethodName) -> None:
+    """The earlier of two terminal events stops the integration."""
     evs = [_time_event(0.8, terminal=True), _time_event(0.4, terminal=True)]
     res, _ = both(zero_rhs, (0.0, 10.0), [1.0], method=method, events=evs)
     assert res.t[-1] == pytest.approx(0.4)
@@ -171,6 +179,7 @@ def test_root_pair_found_when_steps_are_limited(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_odd_number_of_roots_in_one_step_reports_one(method: MethodName) -> None:
+    """Three roots in one step are reported as one, as SciPy does."""
     g = _event(lambda t, y: (t - 0.4) * (t - 0.5) * (t - 0.6))
     res, _ = both(zero_rhs, (0.0, 10.0), [1.0], method=method, events=g)
     assert res.events[0].t.size == 1
@@ -197,6 +206,7 @@ def test_discontinuous_event_function(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_time_event_located_to_machine_precision(method: MethodName) -> None:
+    """A time event is located to machine precision."""
     for t_e in (0.1, 1.0 / 3.0, 7.77):
         res = solve_ivp(zero_rhs, (0.0, 10.0), [1.0], method=method, events=TimeEvent(t_e))
         assert res.events[0].t[0] == pytest.approx(t_e, rel=8 * np.finfo(float).eps)
@@ -225,6 +235,7 @@ def _oscillator_crossings(method: MethodName, direction: float, n_periods: int, 
 @pytest.mark.parametrize("native", [True, False], ids=["native", "python"])
 def test_direction_filters_on_long_oscillation(method: MethodName, direction: float, expected_k: str,
                                                native: bool) -> None:
+    """``direction`` selects the crossings over many periods."""
     n = 50
     res = _oscillator_crossings(method, direction, n, native, rtol=1e-10, atol=1e-12)
     k = np.arange(2 * n + 1)
@@ -237,6 +248,7 @@ def test_direction_filters_on_long_oscillation(method: MethodName, direction: fl
 
 @pytest.mark.parametrize("method", METHODS)
 def test_native_and_python_events_agree_exactly(method: MethodName) -> None:
+    """Native and Python events give the same times."""
     a = _oscillator_crossings(method, 0, 20, native=True, rtol=1e-8, atol=1e-10)
     b = _oscillator_crossings(method, 0, 20, native=False, rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(a.events[0].t, b.events[0].t, rtol=0, atol=1e-12)
@@ -255,6 +267,7 @@ def test_backward_direction_semantics_match_scipy(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_terminal_count_larger_than_available_crossings(method: MethodName) -> None:
+    """A count that is never reached does not stop the integration."""
     res, _ = both(lambda t, y: OSC @ y, (0.0, 3 * np.pi + 0.5), [0.0, 1.0], method=method,
                   events=_event(lambda t, y: y[0], terminal=10))
     assert scipy_status(res) == 0

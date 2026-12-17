@@ -33,6 +33,7 @@ METHODS = ("RK23", "RK45", "DOP853")
 
 
 def unit_drift(t: float, y: FloatArray) -> FloatArray:
+    """A right-hand side that is one."""
     return np.ones_like(y)
 
 
@@ -103,6 +104,7 @@ def test_crossing_before_a_reset_is_not_lost(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_direction_applies_to_split_pieces(method: MethodName) -> None:
+    """``direction`` holds where another event splits the step."""
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(6), _pair(4, 8, direction=1)], first_step=10.0)
     np.testing.assert_allclose(res.events[1].t, [8.0], rtol=1e-14)
@@ -110,6 +112,7 @@ def test_direction_applies_to_split_pieces(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_simultaneous_roots_are_reported_in_index_order(method: MethodName) -> None:
+    """Events at one time are reported in their order."""
     res = integrate(unit_drift, (0, 10), [0.0], method=method,
                     events=[_at(5), _at(5), _pair(3, 7)], first_step=10.0)
     np.testing.assert_allclose(res.events[0].t, [5.0])
@@ -121,6 +124,7 @@ def test_simultaneous_roots_are_reported_in_index_order(method: MethodName) -> N
 
 @pytest.mark.parametrize("method", METHODS)
 def test_interior_points_find_a_pair_in_one_step(method: MethodName) -> None:
+    """Interior detection finds two crossings inside one step."""
     for driver in (solve_ivp, integrate):
         res = driver(unit_drift, (0, 10), [0.0], method=method, events=_pair(4, 8),
                      event_detection="interior", n_interior=1, first_step=10.0)
@@ -142,6 +146,7 @@ def test_interior_points_resolve_pairs_down_to_their_spacing(method: MethodName)
 
 @pytest.mark.parametrize("method", METHODS)
 def test_interior_backward_in_time(method: MethodName) -> None:
+    """Interior detection works backwards."""
     res = solve_ivp(unit_drift, (10, 0), [10.0], method=method, events=_pair(4, 8),
                     event_detection="interior", first_step=10.0)
     np.testing.assert_allclose(res.events[0].t, [8.0, 4.0], rtol=1e-14)
@@ -149,6 +154,7 @@ def test_interior_backward_in_time(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_interior_terminal_pair_stops_at_the_first_root(method: MethodName) -> None:
+    """Of two crossings in a step, the first one stops."""
     res = solve_ivp(unit_drift, (0, 10), [0.0], method=method,
                     events=_pair(4, 8, terminal=True), event_detection="interior", first_step=10.0)
     assert scipy_status(res) == 1 and res.t[-1] == pytest.approx(4.0, rel=1e-14)
@@ -187,6 +193,7 @@ def test_interior_agrees_with_endpoints_on_the_bouncing_ball() -> None:
 
 
 def test_validation() -> None:
+    """Invalid options raise."""
     with pytest.raises(ValueError, match="event_detection"):
         solve_ivp(unit_drift, (0, 1), [0.0], event_detection=cast("EventDetection", "everywhere"))
     with pytest.raises(ValueError, match="n_interior"):
