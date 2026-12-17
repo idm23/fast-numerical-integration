@@ -58,6 +58,7 @@ TOL: Options = {"rtol": 1e-9, "atol": 1e-11}
 
 @pytest.fixture(scope="module")
 def system() -> ThreeBodySystem:
+    """The figure-eight three-body system."""
     return figure_eight_system()
 
 
@@ -74,6 +75,7 @@ def _close(a: FloatArray | float, b: FloatArray | float, atol: float = 1e-10) ->
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
 def test_t_eval_matches_scipy(system: ThreeBodySystem, method: MethodName, backward: bool) -> None:
+    """Output times give SciPy's solution and counts."""
     span = _spans(system)[backward]
     t_eval = np.linspace(span[0], span[1], 57)
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, t_eval=t_eval, **TOL)
@@ -86,6 +88,7 @@ def test_t_eval_matches_scipy(system: ThreeBodySystem, method: MethodName, backw
 
 
 def test_t_eval_subset_of_interval(system: ThreeBodySystem) -> None:
+    """Output times need not reach the ends of the interval."""
     t_eval = [1.0, 2.0, 2.5]
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", t_eval=t_eval, **TOL)
     sol = solve_ivp(system.rhs, (0.0, system.period), system.y0, method="DOP853", t_eval=t_eval, **TOL)
@@ -94,6 +97,7 @@ def test_t_eval_subset_of_interval(system: ThreeBodySystem) -> None:
 
 
 def test_t_eval_validation() -> None:
+    """Invalid output times raise."""
     def f(t: float, y: FloatArray) -> FloatArray:
         return -y
 
@@ -112,6 +116,7 @@ def test_t_eval_validation() -> None:
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
 def test_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName, backward: bool) -> None:
+    """The interpolant matches SciPy's, inside and outside the interval."""
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, dense_output=True, **TOL)
     sol = expect_success(solve_ivp(system.native_rhs(), span, system.y0, method=method, dense_output=True, **TOL))
@@ -134,6 +139,7 @@ def test_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName,
 
 
 def test_dense_output_with_t_eval_uses_step_breakpoints(system: ThreeBodySystem) -> None:
+    """The interpolant's breakpoints are the steps, not ``t_eval``."""
     t_eval = np.linspace(0, system.period, 11)
     kw: MethodOptions = {"method": "RK45", **TOL}
     ref = matched_solve_ivp(system.rhs, (0.0, system.period), system.y0, t_eval=t_eval, dense_output=True, **kw)
@@ -147,6 +153,7 @@ def test_dense_output_with_t_eval_uses_step_breakpoints(system: ThreeBodySystem)
 
 
 def test_dense_output_zero_length_interval() -> None:
+    """An empty interval still gives an interpolant."""
     ref = matched_solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True)
     sol = expect_success(solve_ivp(lambda t, y: -y, (1.0, 1.0), [1.0, 2.0], dense_output=True))
     assert ref.sol is not None
@@ -156,6 +163,7 @@ def test_dense_output_zero_length_interval() -> None:
 
 
 def test_ode_solution_validation() -> None:
+    """Inconsistent breakpoints and segments raise."""
     with pytest.raises(ValueError, match="strictly"):
         OdeSolution([0.0, 1.0, 0.5], np.zeros((2, 2 + 1 + 4)), 0, 1, 4)
     with pytest.raises(ValueError, match="don't match"):
@@ -199,6 +207,7 @@ def _assert_events_match(sol: "SolveResult", ref: ScipyResult) -> None:
 @pytest.mark.parametrize("backward", [False, True], ids=["fwd", "bwd"])
 @pytest.mark.parametrize("native", [False, True], ids=["pyevent", "native"])
 def test_events_match_scipy(system: ThreeBodySystem, method: MethodName, backward: bool, native: bool) -> None:
+    """Events match SciPy's, native or in Python."""
     span = _spans(system)[backward]
     ref = matched_solve_ivp(system.rhs, span, system.y0, method=method, events=_crossing_events(), **TOL)
     events: Sequence[EventGuard | Event[[]]] = _native_crossing_events() if native else _crossing_events()
@@ -212,6 +221,7 @@ def test_events_match_scipy(system: ThreeBodySystem, method: MethodName, backwar
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("terminal", [True, 2, 3])
 def test_terminal_events_match_scipy(system: ThreeBodySystem, method: MethodName, terminal: bool | int) -> None:
+    """Terminal events stop where SciPy stops."""
     def y1(t: float, y: FloatArray) -> float:
         return y[1]
 
@@ -238,6 +248,7 @@ def test_terminal_events_match_scipy(system: ThreeBodySystem, method: MethodName
 
 
 def test_terminal_event_final_point_without_t_eval(system: ThreeBodySystem) -> None:
+    """The last point is the terminal event's."""
     def y1_fn(t: float, y: FloatArray) -> float:
         return y[1]
 
@@ -251,6 +262,7 @@ def test_terminal_event_final_point_without_t_eval(system: ThreeBodySystem) -> N
 
 
 def test_falling_ball_hits_ground_analytically() -> None:
+    """A falling ball lands at the exact time."""
     g, h0 = 9.81, 10.0
 
     def height(t: float, y: FloatArray) -> float:
@@ -266,6 +278,7 @@ def test_falling_ball_hits_ground_analytically() -> None:
 
 
 def test_events_receive_args() -> None:
+    """``args`` reach the events."""
     seen: list[float] = []
 
     def ev(t: float, y: FloatArray, k: float) -> float:
@@ -278,6 +291,7 @@ def test_events_receive_args() -> None:
 
 
 def test_no_events_gives_empty_arrays_like_scipy() -> None:
+    """An event that never fires gives empty arrays."""
     def never(t: float, y: FloatArray) -> float:
         return 1.0
 
@@ -289,6 +303,7 @@ def test_no_events_gives_empty_arrays_like_scipy() -> None:
 
 
 def test_invalid_terminal_rejected() -> None:
+    """A fractional ``terminal`` raises."""
     def first(t: float, y: FloatArray) -> float:
         return y[0]
 
@@ -298,6 +313,7 @@ def test_invalid_terminal_rejected() -> None:
 
 
 def test_event_errors_propagate() -> None:
+    """An exception in an event reaches the caller."""
     def ev(t: float, y: FloatArray) -> Never:
         raise KeyError("event failed")
 
@@ -306,11 +322,13 @@ def test_event_errors_propagate() -> None:
 
 
 def test_base_event_is_abstract() -> None:
+    """The base event class cannot be evaluated."""
     with pytest.raises(NotImplementedError):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], events=EventFunction())
 
 
 def test_component_crossing_callable_and_bounds() -> None:
+    """A native event is callable and checks its index."""
     ev = ComponentCrossing(1, 2.0)
     assert ev(0.0, np.array([0.0, 5.0])) == 3.0
     with pytest.raises(IndexError):
@@ -320,6 +338,7 @@ def test_component_crossing_callable_and_bounds() -> None:
 # --- other solve_ivp options ----------------------------------------------------
 
 def test_vectorized_python_rhs(system: ThreeBodySystem) -> None:
+    """A vectorized right-hand side receives a column."""
     calls: list[tuple[int, ...]] = []
 
     def f(t: float, y: FloatArray) -> FloatArray:
@@ -336,6 +355,7 @@ def test_vectorized_python_rhs(system: ThreeBodySystem) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_per_component_rtol(system: ThreeBodySystem, method: MethodName) -> None:
+    """``rtol`` may differ by component."""
     rtol = np.geomspace(1e-10, 1e-6, 12)
     ref = matched_solve_ivp(system.rhs, (0, system.period), system.y0, method=method, rtol=rtol, atol=1e-12)
     sol = solve_ivp(system.native_rhs(), (0, system.period), system.y0, method=method, rtol=rtol, atol=1e-12)
@@ -344,18 +364,21 @@ def test_per_component_rtol(system: ThreeBodySystem, method: MethodName) -> None
 
 
 def test_default_method_is_rk45_like_scipy(system: ThreeBodySystem) -> None:
+    """The default method is RK45."""
     ref = matched_solve_ivp(system.rhs, (0, system.period), system.y0)
     sol = solve_ivp(system.native_rhs(), (0, system.period), system.y0)
     assert sol.nfev == ref.nfev
 
 
 def test_method_may_be_a_solver_class(system: ThreeBodySystem) -> None:
+    """A method may be given by its constructor."""
     a = solve_ivp(system.native_rhs(), (0, 1), system.y0, method=integrators.DOP853)
     b = solve_ivp(system.native_rhs(), (0, 1), system.y0, method="DOP853")
     np.testing.assert_array_equal(a.y, b.y)
 
 
 def test_warnings_like_scipy() -> None:
+    """Too small an ``rtol`` and unknown options warn."""
     with pytest.warns(UserWarning, match="rtol"):
         solve_ivp(lambda t, y: -y, (0, 1), [1.0], rtol=1e-20)
     with pytest.warns(UserWarning, match="`jac`"):
@@ -364,6 +387,7 @@ def test_warnings_like_scipy() -> None:
 
 
 def test_y0_validation() -> None:
+    """Invalid initial states raise."""
     def f(t: float, y: FloatArray) -> FloatArray:
         return -y
 
@@ -380,6 +404,7 @@ def test_y0_validation() -> None:
 
 
 def test_result_is_a_success_or_a_failure(system: ThreeBodySystem) -> None:
+    """A result's type says whether the solve succeeded."""
     sol = solve_ivp(system.native_rhs(), (0, 1), system.y0)
     assert isinstance(sol, SolveSuccess) and sol.stop is Stop.END
     assert sol.message == si.solve_ivp(system.rhs, (0, 1), system.y0).message
@@ -392,6 +417,7 @@ def test_result_is_a_success_or_a_failure(system: ThreeBodySystem) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_stepper_dense_output_matches_scipy(system: ThreeBodySystem, method: MethodName) -> None:
+    """Each step's interpolant matches SciPy's."""
     ours = getattr(integrators, method)(system.native_rhs(), 0.0, system.y0, system.period, **TOL)
     theirs = getattr(si, method)(system.rhs, 0.0, system.y0, system.period, **TOL)
     assert ours.t_old is None and ours.step_size is None

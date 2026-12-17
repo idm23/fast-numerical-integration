@@ -38,6 +38,7 @@ def _same(a: SolveResult, b: SolveResult) -> None:
 ])
 def test_changing_params_equals_constructing_with_them(factory: Callable[..., RightHandSide], values: Sequence[float],
                                                        y0: FloatArray, t_end: float) -> None:
+    """Assigning parameters equals building the system with them."""
     fresh = factory(*values)
     reused = factory()  if factory is not native.ProtheroRobinson else factory(-1.0)
     reused.params = values
@@ -46,6 +47,7 @@ def test_changing_params_equals_constructing_with_them(factory: Callable[..., Ri
 
 
 def test_params_metadata_and_validation() -> None:
+    """Parameters have names and a fixed number."""
     vdp = native.VanDerPol(3.0)
     assert vdp.n_params == 1
     assert vdp.param_names == ("mu",)
@@ -72,6 +74,7 @@ def test_continuation_sweep_reuses_one_object() -> None:
 
 
 def test_nbody_params_are_g_and_masses() -> None:
+    """The N-body parameters are G, then the masses."""
     sys = NBodyGravity([1.0, 2.0, 3.0], g=1.5, n_dims=2)
     assert sys.param_names == ("G", "m1", "m2", "m3")
     np.testing.assert_array_equal(sys.params, [1.5, 1.0, 2.0, 3.0])
@@ -84,6 +87,7 @@ def test_nbody_params_are_g_and_masses() -> None:
 
 
 def test_event_params_move_the_level() -> None:
+    """Assigning an event's parameter moves its level."""
     ev = ComponentCrossing(0, 0.5)
     assert ev.param_names == ("value",)
     lin = native.LinearSystem([[0.0]], b=[1.0])     # y = t
@@ -97,11 +101,13 @@ def test_event_params_move_the_level() -> None:
 
 
 def test_args_with_native_system_points_to_params() -> None:
+    """``args`` with a native system raises, naming ``params``."""
     with pytest.raises(TypeError, match="params"):
         solve_ivp(native.VanDerPol(), (0, 1), [2.0, 0.0], args=(3.0,))
 
 
 def test_every_native_system_is_gil_free() -> None:
+    """Every catalog system has a native function."""
     from fast_numerical_integration.problems import catalog
 
     for p in catalog.all_problems():

@@ -47,6 +47,11 @@ def three_body_rhs(
         Body masses.
     g : float
         Gravitational constant (``1.0`` in the non-dimensional figure-eight units).
+
+    Returns
+    -------
+    ndarray, shape (12,)
+        Rate of change of the state.
     """
     positions = y[: N_BODIES * N_DIMS].reshape(N_BODIES, N_DIMS)
     velocities = y[N_BODIES * N_DIMS :].reshape(N_BODIES, N_DIMS)
@@ -70,6 +75,20 @@ def total_energy(y: FloatArray, masses: FloatArray, g: float = 1.0) -> float:
     """Total mechanical energy (kinetic + gravitational potential).
 
     Conserved by the exact dynamics; used to gauge integrator accuracy.
+
+    Parameters
+    ----------
+    y : FloatArray
+        Packed state, shape (12,) or (12, m).
+    masses : FloatArray
+        Body masses, shape (3,).
+    g : float, default 1.0
+        Gravitational constant.
+
+    Returns
+    -------
+    float
+        The energy of each state.
     """
     positions = y[: N_BODIES * N_DIMS].reshape(N_BODIES, N_DIMS)
     velocities = y[N_BODIES * N_DIMS :].reshape(N_BODIES, N_DIMS)
@@ -134,22 +153,58 @@ class ThreeBodySystem:
     name: str = "three-body"
 
     def rhs(self, t: float, y: FloatArray) -> FloatArray:
-        """``f(t, y)`` closure ready for ``solve_ivp`` or our own integrators."""
+        """``f(t, y)`` closure ready for ``solve_ivp`` or our own integrators.
+
+        Parameters
+        ----------
+        t : float
+            Time (unused).
+        y : FloatArray
+            Packed state.
+
+        Returns
+        -------
+        FloatArray
+            Rate of change of the state.
+        """
         return three_body_rhs(t, y, self.masses, self.g)
 
     def native_rhs(self) -> NBodyGravity:
-        """Compiled RHS for the Cython integrators (same physics as :meth:`rhs`)."""
+        """Compiled RHS for the Cython integrators (same physics as :meth:`rhs`).
+
+        Returns
+        -------
+        NBodyGravity
+            The compiled system.
+        """
         return NBodyGravity(
             self.masses, g=self.g, n_dims=N_DIMS, softening2=_SOFTENING2
         )
 
     def energy(self, y: FloatArray) -> float:
-        """Total mechanical energy of state ``y``."""
+        """Total mechanical energy of state ``y``.
+
+        Parameters
+        ----------
+        y : FloatArray
+            Packed state, shape (12,) or (12, m).
+
+        Returns
+        -------
+        float
+            The energy of each state.
+        """
         return total_energy(y, self.masses, self.g)
 
 
 def figure_eight_system() -> ThreeBodySystem:
-    """Return a :class:`ThreeBodySystem` for the figure-eight choreography."""
+    """Return a :class:`ThreeBodySystem` for the figure-eight choreography.
+
+    Returns
+    -------
+    ThreeBodySystem
+        The system, with its initial state and period.
+    """
     y0, masses, g, period = figure_eight_initial_conditions()
     return ThreeBodySystem(
         masses=masses, g=g, y0=y0, period=period, name="figure-eight"

@@ -90,6 +90,20 @@ def make_scipy_solver(method: MethodName, *, rtol: float, atol: float) -> Solver
 
     No ``t_eval`` is passed so we measure the raw integration cost rather than the
     overhead of densely sampling the solution.
+
+    Parameters
+    ----------
+    method : MethodName
+        Integration method.
+    rtol : float
+        Relative tolerance.
+    atol : float
+        Absolute tolerance.
+
+    Returns
+    -------
+    Solver
+        A solver taking a system and returning its solution.
     """
 
     def solver(system: ThreeBodySystem) -> SolveResult | ScipyResult:
@@ -113,6 +127,22 @@ def make_cython_solver(
     With ``native_rhs`` the compiled :class:`~fast_numerical_integration.nbody.NBodyGravity`
     kernel is used; otherwise the NumPy ``system.rhs`` is called back through
     Python on every evaluation.
+
+    Parameters
+    ----------
+    method : MethodName
+        Integration method.
+    rtol : float
+        Relative tolerance.
+    atol : float
+        Absolute tolerance.
+    native_rhs : bool, default True
+        Use the compiled right-hand side instead of calling back into Python.
+
+    Returns
+    -------
+    Solver
+        A solver taking a system and returning its solution.
     """
 
     def solver(system: ThreeBodySystem) -> SolveResult | ScipyResult:
@@ -143,6 +173,24 @@ def benchmark_solver(
     the mean and population standard deviation across runs. Accuracy is taken
     from the final run's solution: energy drift over the interval and, for a
     periodic orbit, the distance between the final state and the start.
+
+    Parameters
+    ----------
+    system : ThreeBodySystem
+        The system to integrate.
+    solver : Solver
+        What is timed.
+    label : str
+        Name of the solver in the results.
+    n_repeats : int, default 7
+        Number of timed runs.
+    warmup : bool, default True
+        Run once untimed first.
+
+    Returns
+    -------
+    BenchmarkResult
+        Timing and accuracy.
     """
     if warmup:
         solver(system)  # prime caches / imports; result discarded
@@ -184,6 +232,26 @@ def run_benchmarks(
     ``engines`` is any subset of :data:`DEFAULT_ENGINES`: ``"scipy"`` (SciPy
     ``solve_ivp``), ``"cython"`` (Cython engine with the native RHS) and
     ``"cython+pyrhs"`` (Cython engine calling the Python RHS).
+
+    Parameters
+    ----------
+    system : ThreeBodySystem | None, default None
+        The system to integrate (default: the figure-eight orbit).
+    methods : Sequence[MethodName], default DEFAULT_METHODS
+        Integration methods to compare.
+    rtol : float, default 1e-10
+        Relative tolerance.
+    atol : float, default 1e-12
+        Absolute tolerance.
+    n_repeats : int, default 7
+        Number of timed runs per combination.
+    engines : Sequence[str], default DEFAULT_ENGINES
+        Engines to compare.
+
+    Returns
+    -------
+    list[BenchmarkResult]
+        One result per method and engine.
     """
     if system is None:
         system = figure_eight_system()
@@ -209,7 +277,18 @@ def run_benchmarks(
 
 
 def format_table(results: Sequence[BenchmarkResult]) -> str:
-    """Render benchmark results as a fixed-width comparison table."""
+    """Render benchmark results as a fixed-width comparison table.
+
+    Parameters
+    ----------
+    results : Sequence[BenchmarkResult]
+        The benchmark results.
+
+    Returns
+    -------
+    str
+        The table, without a trailing newline.
+    """
     width = max([len("solver")] + [len(r.timing.label) for r in results]) + 2
     header = (
         f"{'solver':<{width}}{'best (ms)':>11}{'mean±sd (ms)':>18}"
@@ -228,7 +307,13 @@ def format_table(results: Sequence[BenchmarkResult]) -> str:
 
 
 def main() -> int:
-    """Run the default benchmark suite and log a comparison table."""
+    """Run the default benchmark suite and log a comparison table.
+
+    Returns
+    -------
+    int
+        The process's exit code.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     system = figure_eight_system()
     logger.info("Benchmarking '%s' over one period (T=%.4f)", system.name, system.period)

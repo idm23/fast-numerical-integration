@@ -98,6 +98,13 @@ def _rms_norm_our_order(x: FloatArray) -> float:
 
 @contextlib.contextmanager
 def scipy_with_our_summation_order() -> Iterator[None]:
+    """Patch SciPy's Runge-Kutta internals to add terms in this engine's order.
+
+    Yields
+    ------
+    None
+        Nothing; the patch lasts as long as the context.
+    """
     with (patch.object(scipy_rk, "rk_step", _rk_step_our_order),
           patch.object(scipy_rk.RungeKutta, "_estimate_error_norm", _rk_error_norm_our_order),
           patch.object(scipy_rk.DOP853, "_estimate_error_norm", _dop853_error_norm_our_order),
@@ -109,15 +116,28 @@ class DenseOutput(Protocol):
     """A dense-output interpolant, SciPy's or ours: what the parity tests compare."""
 
     @property
-    def n_segments(self) -> int: ...
-    @property
-    def ts(self) -> FloatArray: ...
-    @property
-    def t_min(self) -> float: ...
-    @property
-    def t_max(self) -> float: ...
+    def n_segments(self) -> int:
+        """Number of steps covered."""
+        ...
 
-    def __call__(self, t: npt.ArrayLike) -> FloatArray: ...
+    @property
+    def ts(self) -> FloatArray:
+        """Breakpoints between the steps."""
+        ...
+
+    @property
+    def t_min(self) -> float:
+        """Earliest time covered."""
+        ...
+
+    @property
+    def t_max(self) -> float:
+        """Latest time covered."""
+        ...
+
+    def __call__(self, t: npt.ArrayLike) -> FloatArray:
+        """Evaluate the solution: shape (n,) for one time, (n, m) for m times."""
+        ...
 
 
 class ScipyResult(Protocol):
@@ -147,14 +167,41 @@ def expect_success(result: TangentResult) -> TangentSuccess: ...
 @overload
 def expect_success(result: IntegrateResult) -> IntegrateSuccess | TangentSuccess: ...
 def expect_success(result: Outcome) -> SolveSuccess | DenseSolveSuccess | IntegrateSuccess | TangentSuccess:
-    """``result``'s success; an ``AssertionError`` with the failure's message if it failed."""
+    """``result``'s success; an ``AssertionError`` with the failure's message if it failed.
+
+    Parameters
+    ----------
+    result : Outcome
+        The result, ours or SciPy's.
+
+    Returns
+    -------
+    SolveSuccess | DenseSolveSuccess | IntegrateSuccess | TangentSuccess
+        The same result, as a success.
+
+    Raises
+    ------
+    AssertionError
+        If it failed.
+    """
     if isinstance(result, SolveFailure | IntegrateFailure):
         raise AssertionError(f"the integration failed: {result.message}")
     return result
 
 
 def scipy_status(result: AnyResult) -> int:
-    """SciPy's ``status`` code of ``result``: 0 at the end, 1 at a terminal event, negative on failure."""
+    """SciPy's ``status`` code of ``result``: 0 at the end, 1 at a terminal event, negative on failure.
+
+    Parameters
+    ----------
+    result : AnyResult
+        The result, ours or SciPy's.
+
+    Returns
+    -------
+    int
+        The status code.
+    """
     if isinstance(result, SolveSuccess | DenseSolveSuccess | IntegrateSuccess | TangentSuccess):
         return int(result.stop)
     if isinstance(result, SolveFailure | IntegrateFailure):
@@ -163,21 +210,54 @@ def scipy_status(result: AnyResult) -> int:
 
 
 def event_times(result: AnyResult) -> list[FloatArray]:
-    """The located events' times, one array per event function (none without events)."""
+    """The located events' times, one array per event function (none without events).
+
+    Parameters
+    ----------
+    result : AnyResult
+        The result, ours or SciPy's.
+
+    Returns
+    -------
+    list[FloatArray]
+        The times.
+    """
     if isinstance(result, Outcome):
         return [log.t for log in result.events]
     return [] if result.t_events is None else list(result.t_events)
 
 
 def event_states(result: AnyResult) -> list[FloatArray]:
-    """The states at the located events, one array per event function (none without events)."""
+    """The states at the located events, one array per event function (none without events).
+
+    Parameters
+    ----------
+    result : AnyResult
+        The result, ours or SciPy's.
+
+    Returns
+    -------
+    list[FloatArray]
+        The states, each array of shape (number of events, n).
+    """
     if isinstance(result, Outcome):
         return [log.y for log in result.events]
     return [] if result.y_events is None else list(result.y_events)
 
 
 def dense_output(result: SolveResult | ScipyResult) -> DenseOutput | None:
-    """The interpolant of ``result``, if it was asked for and the solve succeeded."""
+    """The interpolant of ``result``, if it was asked for and the solve succeeded.
+
+    Parameters
+    ----------
+    result : SolveResult | ScipyResult
+        The result, ours or SciPy's.
+
+    Returns
+    -------
+    DenseOutput | None
+        The interpolant, or None.
+    """
     if isinstance(result, DenseSolveSuccess):
         return result.sol
     if isinstance(result, SolveSuccess | SolveFailure):
@@ -213,6 +293,22 @@ def matched_solve_ivp(fun: Callable[..., npt.ArrayLike], t_span: Sequence[float]
     order, so it is bit-identical to our engine on every platform.
 
     Dense output is not patched: event roots can still differ by an ulp.
+
+    Parameters
+    ----------
+    fun : Callable[..., npt.ArrayLike]
+        Right-hand side ``fun(t, y)``.
+    t_span : Sequence[float]
+        Interval of integration.
+    y0 : npt.ArrayLike
+        Initial state.
+    **options : Unpack[ScipyOptions]
+        Further options of SciPy's ``solve_ivp``.
+
+    Returns
+    -------
+    ScipyResult
+        SciPy's result.
     """
     with scipy_with_our_summation_order():
         return scipy_solve_ivp(fun, t_span, y0, **options)

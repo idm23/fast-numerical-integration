@@ -16,7 +16,7 @@ import pytest
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.problems import catalog
-from fast_numerical_integration.problems.catalog import Problem
+from fast_numerical_integration.problems.problem import Problem
 from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.testing import scipy_status
 
@@ -35,6 +35,7 @@ def _run(method: MethodName, rtol: float, n_orbits: int = 100,
 
 @pytest.mark.parametrize("method,rtol", [("RK45", 1e-8), ("DOP853", 1e-8), ("DOP853", 1e-11)])
 def test_invariants_drift_linearly(method: MethodName, rtol: float) -> None:
+    """The Kepler invariants drift in proportion to time."""
     p, sol = _run(method, rtol, n_samples=101)
     for name, inv in p.invariants.items():
         drift = np.abs(inv(sol.y) - inv(p.y0[:, None]))
@@ -61,6 +62,7 @@ def test_phase_error_grows_quadratically(method: MethodName) -> None:
 
 
 def test_tighter_tolerance_reduces_long_time_error() -> None:
+    """Tightening the tolerance cuts the error after many orbits."""
     errs = []
     for rtol in (1e-6, 1e-8, 1e-10):
         p, sol = _run("DOP853", rtol)

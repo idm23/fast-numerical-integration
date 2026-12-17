@@ -37,6 +37,7 @@ def ball() -> native.LinearSystem:
 
 
 def ground(direction: float = -1.0) -> ComponentCrossing:
+    """The ball reaching the ground."""
     return ComponentCrossing(0, 0.0, terminal=True, direction=direction)
 
 
@@ -49,16 +50,19 @@ def bounce_times(k: int, e: float = E, h0: float = H0) -> FloatArray:
 
 
 def zeno_time(e: float = E, h0: float = H0) -> float:
+    """Time at which the bounces accumulate."""
     t1 = float(np.sqrt(2 * h0 / G))
     return t1 + 2 * G * t1 * e / (G * (1 - e))
 
 
 def python_bounce(k: int, t: float, y: FloatArray) -> list[float]:
+    """The impact as a Python reset map."""
     return [y[0], -E * y[1]]
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_bouncing_ball_matches_closed_form(method: MethodName) -> None:
+    """Impact times and states match the closed form."""
     res = solve_hybrid(ball(), (0, 3.0), [H0, 0.0], ground(), ScaleComponent(1, -E),
                        method=method, rtol=1e-10, atol=1e-12)
     assert scipy_status(res) == 0
@@ -78,6 +82,7 @@ def test_bouncing_ball_matches_closed_form(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_endpoint_driver_is_bit_identical(method: MethodName) -> None:
+    """:func:`integrate_hybrid` ends exactly where :func:`solve_hybrid` does."""
     kw: MethodOptions = {"method": method, "rtol": 1e-8, "atol": 1e-10}
     a = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     b = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
@@ -91,6 +96,7 @@ def test_endpoint_driver_is_bit_identical(method: MethodName) -> None:
 
 
 def test_python_reset_matches_native() -> None:
+    """A Python reset map gives the same trajectory as the native one."""
     kw: MethodOptions = {"method": "DOP853", "rtol": 1e-9, "atol": 1e-12}
     a = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     b = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), python_bounce, **kw)
@@ -102,6 +108,7 @@ def test_python_reset_matches_native() -> None:
 
 
 def test_step_size_is_carried_across_resets() -> None:
+    """Keeping the step size costs less than choosing it anew."""
     kw: MethodOptions = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12}
     keep = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E), **kw)
     fresh = integrate_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E),
@@ -123,6 +130,7 @@ def test_guard_is_masked_after_its_reset() -> None:
 
 
 def test_zeno_and_reset_limit() -> None:
+    """Accumulating resets and too many resets are reported as failures."""
     tz = zeno_time(e=0.5)
     res = integrate_hybrid(ball(), (0, 10.0), [H0, 0.0], ground(), ScaleComponent(1, -0.5),
                            method="DOP853", rtol=1e-10, atol=1e-12, min_dwell=1e-6,
@@ -145,6 +153,7 @@ def test_zeno_and_reset_limit() -> None:
 
 
 def test_reset_can_stop() -> None:
+    """A reset map returning None ends the integration."""
     calls: list[int] = []
 
     def stop_on_third(k: int, t: float, y: FloatArray) -> list[float] | None:
@@ -165,18 +174,22 @@ class Thermostat:
         self.heating = 1
 
     def rhs(self, t: float, y: FloatArray) -> list[float]:
+        """The temperature's rate, in the current mode."""
         return [-y[0] + 2.0 * self.heating]
 
     def guard(self, t: float, y: FloatArray) -> float:
+        """Distance from the temperature at which the mode switches."""
         return y[0] - (1.5 if self.heating else 0.5)
 
     def reset(self, k: int, t: float, y: FloatArray) -> FloatArray:
+        """Switch the heating, leaving the temperature."""
         self.heating = 1 - self.heating
         return y
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_modes_with_a_mode_dependent_guard(method: MethodName) -> None:
+    """A thermostat cycles between its two thresholds."""
     th = Thermostat()
     guard = Event(th.guard, terminal=True)
     res = expect_success(solve_hybrid(th.rhs, (0, 10.0), [0.5], guard, th.reset, method=method,
@@ -197,6 +210,7 @@ def test_modes_with_a_mode_dependent_guard(method: MethodName) -> None:
 
 
 def test_t_eval_and_non_terminal_events() -> None:
+    """Output times and recorded events work across resets."""
     t_eval = np.linspace(0, 2.5, 26)
     apex = ComponentCrossing(1, 0.0, direction=-1)       # velocity + -> -: recorded only
     res = solve_hybrid(ball(), (0, 2.5), [H0, 0.0], [ground(), apex], ScaleComponent(1, -E),
@@ -223,6 +237,7 @@ def test_t_eval_and_non_terminal_events() -> None:
 
 
 def test_dense_output_across_resets() -> None:
+    """The interpolant gives the state before a reset at its exact time."""
     res = expect_success(solve_hybrid(ball(), (0, 2.5), [H0, 0.0], ground(), ScaleComponent(1, -E),
                        method="DOP853", rtol=1e-11, atol=1e-12, dense_output=True))
     sol = res.sol
@@ -246,6 +261,7 @@ def test_without_resets_matches_solve_ivp() -> None:
 
 
 def test_no_reset_map_stops_like_solve_ivp() -> None:
+    """Without a reset map a guard is a terminal event."""
     kw: MethodOptions = {"method": "RK45", "rtol": 1e-8, "atol": 1e-10}
     a = solve_ivp(ball(), (0, 2.0), [H0, 0.0], events=ground(), **kw)
     b = solve_hybrid(ball(), (0, 2.0), [H0, 0.0], ground(), None, **kw)
@@ -265,6 +281,7 @@ def test_backward_in_time() -> None:
 
 
 def test_runs_in_parallel_threads() -> None:
+    """Concurrent integrations do not disturb one another."""
     out = {}
 
     def work(i: int) -> None:
@@ -284,6 +301,7 @@ def test_runs_in_parallel_threads() -> None:
 
 
 def test_validation() -> None:
+    """Invalid arguments raise."""
     with pytest.raises(IndexError):
         solve_hybrid(ball(), (0, 1.0), [H0, 0.0], ground(), ScaleComponent(5, -E))
     with pytest.raises(ValueError, match="min_dwell"):

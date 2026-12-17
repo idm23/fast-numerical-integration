@@ -31,6 +31,7 @@ METHODS = ("RK23", "RK45", "DOP853")
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("rtol", [1e-3, 1e-6, 1e-10])
 def test_fails_cleanly_at_the_singularity(method: MethodName, rtol: float) -> None:
+    """The integration fails at the singularity, saying why."""
     sol = solve_ivp(Quadratic(), (0.0, 2.0), [1.0], method=method, rtol=rtol, atol=rtol * 1e-3)
     assert scipy_status(sol) < 0
     assert scipy_status(sol) == -1
@@ -45,6 +46,7 @@ def test_fails_cleanly_at_the_singularity(method: MethodName, rtol: float) -> No
 
 @pytest.mark.parametrize("method", METHODS)
 def test_stops_where_scipy_stops(method: MethodName) -> None:
+    """The failure is where SciPy's is."""
     p = catalog.get("blowup")
     kw: MethodOptions = {"method": method, "rtol": 1e-8, "atol": 1e-11}
     ref = matched_solve_ivp(p.rhs, p.t_span, p.y0, **kw)

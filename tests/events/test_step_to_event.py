@@ -39,6 +39,7 @@ _at_one = Event(_minus_one, terminal=True)
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("rtol", [1e-6, 1e-9])
 def test_a_kink_is_crossed_at_the_tolerance(method: MethodName, rtol: float) -> None:
+    """Stepping to the event keeps the accuracy across a kink."""
     exact = np.exp(2.0)
     errors = {}
     for step_to in (False, True):
@@ -82,6 +83,7 @@ def test_each_crossing_fires_once(method: MethodName) -> None:
 
 
 def test_default_is_unchanged() -> None:
+    """``step_to_event=False`` is the default."""
     a = integrate_hybrid(_spring, (0.0, 10.0), [0.0, 1.0], [_at_half], _keep, method="DOP853", rtol=1e-9,
                          atol=1e-11)
     b = integrate_hybrid(_spring, (0.0, 10.0), [0.0, 1.0], [_at_half], _keep, method="DOP853", rtol=1e-9,

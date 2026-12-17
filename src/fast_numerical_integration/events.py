@@ -28,4 +28,22 @@ class Event(Generic[P]):
     direction: float = 0.0
 
     def __call__(self, t: float, y: FloatArray, *args: P.args, **kwargs: P.kwargs) -> float:
+        """Evaluate ``fun``.
+
+        Parameters
+        ----------
+        t : float
+            Time.
+        y : FloatArray
+            State, shape (n,).
+        *args : P.args
+            Extra arguments, passed through.
+        **kwargs : P.kwargs
+            Extra keyword arguments, passed through.
+
+        Returns
+        -------
+        float
+            The event function's value.
+        """
         return self.fun(t, y, *args, **kwargs)

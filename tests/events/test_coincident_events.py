@@ -33,6 +33,7 @@ def _keep(event: int, t: float, y: FloatArray) -> FloatArray:
 @pytest.mark.parametrize("n", [2, 3, 6])
 def test_each_guard_at_one_instant_fires_once(driver: Callable[..., SolveResult | IntegrateResult], method: MethodName,
                                               flow: Callable[[float], float], n: int) -> None:
+    """Guards that cross together each fire once."""
     s = driver(lambda t, y: np.full(n, flow(t)), (0, 1), np.zeros(n),
                [_guard(k) for k in range(n)], _keep, method=method, max_resets=MAX_RESETS, **OPTIONS)
     assert scipy_status(s) == 0
@@ -42,6 +43,7 @@ def test_each_guard_at_one_instant_fires_once(driver: Callable[..., SolveResult 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_coincident_guards_fire_again_on_later_crossings(method: MethodName) -> None:
+    """Guards that crossed together fire on their next crossing too."""
     # Up through the level near 0.3, and back down through it near 2.84.
     s = solve_hybrid(lambda t, y: np.full(2, np.cos(t)), (0, 3), np.zeros(2),
                      [_guard(0), _guard(1)], _keep, method=method, max_resets=MAX_RESETS, **OPTIONS)
@@ -52,6 +54,7 @@ def test_coincident_guards_fire_again_on_later_crossings(method: MethodName) -> 
 
 
 def test_a_reset_acts_on_the_state_each_guard_saw() -> None:
+    """Each coincident guard's reset is applied."""
     # Each fired guard adds to its own component, so a lost guard would show in the result.
     def kick(event: int, t: float, y: FloatArray) -> FloatArray:
         y = y.copy()
@@ -65,6 +68,7 @@ def test_a_reset_acts_on_the_state_each_guard_saw() -> None:
 
 
 def test_a_reset_that_clears_the_other_guard_does_not_fire_it() -> None:
+    """A guard moved off its level by a reset does not fire."""
     # The first guard's reset moves both states back below the level.
     def back(event: int, t: float, y: FloatArray) -> FloatArray:
         return y - 0.1
@@ -76,6 +80,7 @@ def test_a_reset_that_clears_the_other_guard_does_not_fire_it() -> None:
 
 
 def test_near_but_distinct_roots_stay_distinct() -> None:
+    """Roots close together are not merged."""
     gap = 1e-6
     s = solve_hybrid(lambda t, y: np.ones(2), (0, 1), np.array([0.0, -gap]),
                      [_guard(0), _guard(1)], _keep, max_resets=MAX_RESETS, **OPTIONS)
@@ -84,6 +89,7 @@ def test_near_but_distinct_roots_stay_distinct() -> None:
 
 
 def test_an_earlier_nonterminal_event_is_not_reported_twice() -> None:
+    """An event before a guard in the same step is recorded once."""
     def seen(t: float, y: FloatArray) -> float:
         return y[0] - 0.1
 

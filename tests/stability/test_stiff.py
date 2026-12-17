@@ -29,6 +29,7 @@ def _nfev(name: str, method: MethodName, rtol: float) -> int:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_vdp_cost_scales_with_stiffness(method: MethodName) -> None:
+    """Ten times the stiffness costs about ten times the work."""
     n100 = _nfev("vdp_mu100", method, 1e-6)
     n1000 = _nfev("vdp_mu1000", method, 1e-6)
     # Stability-limited step ~ 1/mu  =>  ~10x the work for 10x the stiffness.
@@ -37,12 +38,14 @@ def test_vdp_cost_scales_with_stiffness(method: MethodName) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_vdp_mu1000_cost_independent_of_tolerance(method: MethodName) -> None:
+    """When stiff, the tolerance does not change the work."""
     loose, tight = _nfev("vdp_mu1000", method, 1e-3), _nfev("vdp_mu1000", method, 1e-7)
     assert tight < 1.2 * loose
 
 
 @pytest.mark.parametrize("method", METHODS)
 def test_vdp_nonstiff_cost_does_depend_on_tolerance(method: MethodName) -> None:
+    """When not stiff, the tolerance sets the work."""
     loose, tight = _nfev("vdp_mu1", method, 1e-3), _nfev("vdp_mu1", method, 1e-9)
     assert tight > 3 * loose
 
@@ -50,6 +53,7 @@ def test_vdp_nonstiff_cost_does_depend_on_tolerance(method: MethodName) -> None:
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("mu", [1, 10, 100, 1000])
 def test_vdp_accuracy(method: MethodName, mu: float) -> None:
+    """The Van der Pol solutions meet the tolerance."""
     p = catalog.get(f"vdp_mu{mu}")
     rtol = 1e-7
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=rtol * 1e-3)
@@ -58,6 +62,7 @@ def test_vdp_accuracy(method: MethodName, mu: float) -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_robertson_matches_radau(method: MethodName) -> None:
+    """Robertson's problem matches SciPy's Radau."""
     p = catalog.get("robertson")
     rtol = 1e-7
     sol = solve_ivp(p.native(), p.t_span, p.y0, method=method, rtol=rtol, atol=1e-12)

@@ -27,7 +27,7 @@ from fast_numerical_integration.integrators import (
     MethodName,
     OdeSystem,
 )
-from fast_numerical_integration.problems import catalog, native
+from fast_numerical_integration.problems import native, orbits
 from fast_numerical_integration.protocols import RightHandSide
 from fast_numerical_integration.results import SolveResult
 from fast_numerical_integration.testing import (
@@ -90,6 +90,20 @@ class EventScenario:
 # --- Kepler apsides ------------------------------------------------------------------
 
 def kepler_apsides(e: float = 0.6, n_orbits: int = 10) -> EventScenario:
+    """Periapsis and apoapsis passages of a Kepler orbit.
+
+    Parameters
+    ----------
+    e : float, default 0.6
+        Eccentricity.
+    n_orbits : int, default 10
+        Number of orbits to integrate.
+
+    Returns
+    -------
+    EventScenario
+        The scenario, with the exact passage times.
+    """
     def radial_rate(t: float, y: FloatArray) -> float:
         return y[0] * y[2] + y[1] * y[3]
 
@@ -109,7 +123,7 @@ def kepler_apsides(e: float = 0.6, n_orbits: int = 10) -> EventScenario:
         "kepler_apsides", f"Kepler apsides, e = {e}, {n_orbits} orbits",
         # The span ends 1 time unit past the last periapsis, so no expected event
         # sits exactly on t_end (where detection would depend on rounding).
-        catalog._kepler_rhs, native.Kepler2D, catalog.kepler_y0(e), (0.0, 2 * np.pi * n_orbits + 1.0),
+        orbits.kepler_rhs, native.Kepler2D, orbits.kepler_y0(e), (0.0, 2 * np.pi * n_orbits + 1.0),
         lambda: [periapsis, apoapsis], native_events, [peri, apo],
         event_labels=("periapsis", "apoapsis"), params=KeplerParams(e=e))
 
@@ -117,10 +131,36 @@ def kepler_apsides(e: float = 0.6, n_orbits: int = 10) -> EventScenario:
 # --- pendulum ---------------------------------------------------------------------------
 
 def pendulum_period(theta0: float) -> float:
+    """Exact period of the undamped pendulum (unit frequency at small amplitude).
+
+    Parameters
+    ----------
+    theta0 : float
+        Amplitude in radians.
+
+    Returns
+    -------
+    float
+        The period.
+    """
     return 4.0 * ellipk(np.sin(theta0 / 2.0) ** 2)
 
 
 def pendulum(theta0: float = 2.5, n_periods: int = 6) -> EventScenario:
+    """Zero crossings and turning points of a pendulum released from rest.
+
+    Parameters
+    ----------
+    theta0 : float, default 2.5
+        Amplitude in radians.
+    n_periods : int, default 6
+        Number of periods to integrate.
+
+    Returns
+    -------
+    EventScenario
+        The scenario, with the exact event times.
+    """
     period = pendulum_period(theta0)
 
     def zero_crossing(t: float, y: FloatArray) -> float:
@@ -148,6 +188,18 @@ G_EARTH = 9.81
 
 
 def ball_system(g: float = G_EARTH) -> tuple[Rhs, Callable[[], OdeSystem]]:
+    """Equations of a ball in free fall.
+
+    Parameters
+    ----------
+    g : float, default G_EARTH
+        Gravitational acceleration.
+
+    Returns
+    -------
+    tuple[Rhs, Callable[[], OdeSystem]]
+        The NumPy right-hand side, and a factory for the native one; the state is (height, speed).
+    """
     a = np.array([[0.0, 1.0], [0.0, 0.0]])
     b = np.array([0.0, -g])
 
@@ -161,6 +213,24 @@ def ball_system(g: float = G_EARTH) -> tuple[Rhs, Callable[[], OdeSystem]]:
 
 
 def bouncing_ball_times(h0: float, e: float, n: int, g: float = G_EARTH) -> FloatArray:
+    """Exact impact times of a bouncing ball.
+
+    Parameters
+    ----------
+    h0 : float
+        Height from which the ball is dropped.
+    e : float
+        Coefficient of restitution.
+    n : int
+        Number of impacts.
+    g : float, default G_EARTH
+        Gravitational acceleration.
+
+    Returns
+    -------
+    FloatArray
+        The times, shape (n,).
+    """
     t1 = np.sqrt(2 * h0 / g)
     flights = [t1] + [2 * t1 * e ** k for k in range(1, n)]
     return np.cumsum(flights)
@@ -171,7 +241,9 @@ class Solve(Protocol):
 
     def __call__(self, fun: RightHandSide | Rhs, t_span: tuple[float, float], y0: npt.ArrayLike, *,
                  method: MethodName, events: Events, dense_output: bool, rtol: float,
-                 atol: float) -> SolveResult | ScipyResult: ...
+                 atol: float) -> SolveResult | ScipyResult:
+        """Solve the problem, recording the events."""
+        ...
 
 
 @dataclass(frozen=True, eq=False)
@@ -199,6 +271,34 @@ def bounce(solve: Solve, h0: float = 10.0, e: float = 0.8, n_bounces: int = 10, 
     ``solve`` is a ``solve_ivp``-compatible function (ours or SciPy's). Returns
     impact times, impact speeds, total RHS evaluations, and the stitched
     trajectory (t, y).
+
+    Parameters
+    ----------
+    solve : Solve
+        A ``solve_ivp``-compatible function.
+    h0 : float, default 10.0
+        Height from which the ball is dropped.
+    e : float, default 0.8
+        Coefficient of restitution.
+    n_bounces : int, default 10
+        Number of impacts.
+    g : float, default G_EARTH
+        Gravitational acceleration.
+    native_rhs : bool, default True
+        Use the compiled right-hand side.
+    native_event : bool, default True
+        Use the compiled impact event.
+    method : MethodName, default 'RK45'
+        Integration method.
+    rtol : float, default 0.001
+        Relative tolerance.
+    atol : float, default 1e-06
+        Absolute tolerance.
+
+    Returns
+    -------
+    Bounces
+        Impact times, impact speeds, total RHS evaluations and the stitched trajectory.
     """
     rhs, nat = ball_system(g)
     fun = nat() if native_rhs else rhs
@@ -235,6 +335,22 @@ def bounce(solve: Solve, h0: float = 10.0, e: float = 0.8, n_bounces: int = 10, 
 
 
 def bouncing_ball(h0: float = 10.0, e: float = 0.8, n_bounces: int = 10) -> EventScenario:
+    """Impacts of a bouncing ball.
+
+    Parameters
+    ----------
+    h0 : float, default 10.0
+        Height from which the ball is dropped.
+    e : float, default 0.8
+        Coefficient of restitution.
+    n_bounces : int, default 10
+        Number of impacts.
+
+    Returns
+    -------
+    EventScenario
+        The scenario, with the exact impact times.
+    """
     rhs, nat = ball_system()
     return EventScenario(
         "bouncing_ball", f"Bouncing ball, h0 = {h0} m, e = {e}", rhs, nat, np.array([h0, 0.0]),
@@ -245,4 +361,11 @@ def bouncing_ball(h0: float = 10.0, e: float = 0.8, n_bounces: int = 10) -> Even
 
 
 def all_scenarios() -> list[EventScenario]:
+    """Every event scenario, with its default parameters.
+
+    Returns
+    -------
+    list[EventScenario]
+        The scenarios.
+    """
     return [kepler_apsides(), pendulum(), bouncing_ball()]

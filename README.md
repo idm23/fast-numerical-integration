@@ -65,7 +65,10 @@ Package layout (`src/` layout):
 
 ```
 src/fast_numerical_integration/
-  integrators.pyx/.pxd  # GIL-free C core (fni_*), OdeSystem/EventFunction, steppers, solve_ivp, integrate
+  integrators.pyx/.pxd  # the compiled engine and its public C API; includes engine/*.pxi
+  engine/               # the engine by topic, compiled as one module:
+    tableaus, stepper, event_scan, hybrid, tangent, integrate   # the GIL-free C core (fni_*)
+    systems, callbacks, solution, runge_kutta, drivers, endpoint   # OdeSystem, steppers, solve_ivp, integrate
   batch.pyx             # integrate_batch: many segments in one nogil loop (C API example)
   nbody.pyx             # NBodyGravity: native N-body RHS (stand-in for generated C)
   tableaus.py           # Butcher tableaus, bit-identical to SciPy's
@@ -74,9 +77,13 @@ src/fast_numerical_integration/
   main.py               # main(): solve with solve_ivp, print stats, write outputs/figure_eight.png
   benchmark.py          # timing harness: scipy vs cython (Python RHS) vs cython (native RHS)
   suite.py              # fni-suite: benchmark + figures for every catalog problem and event scenario
+  comparison/           # the suite's timed runs, figures and their style
   testing.py            # run SciPy with our summation order (bit-identical comparisons)
   problems/
-    catalog.py          # 41 canonical test problems: RHS, exact/published references, invariants
+    catalog.py          # 41 canonical test problems: lookup, and exact/published/computed references
+    problem.py          # what a problem is
+    orbits.py           # orbital right-hand sides and their invariants
+    detest.py, classics.py   # the problems themselves
     native.pyx          # native (Cython) RHS and event classes for every catalog problem
     events.py           # event scenarios with exact event times (apsides, pendulum, bouncing ball)
 setup.py                # Cython extension build (metadata stays in pyproject.toml)

@@ -62,6 +62,7 @@ def _assert_same_events(a: "SolveResult", b: "SolveResult | ScipyResult",
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("e", [0.1, 0.6, 0.9])
 def test_kepler_apsides(method: MethodName, e: float) -> None:
+    """Apsis times match the exact ones and SciPy's."""
     sc = events.kepler_apsides(e=e, n_orbits=5)
     rtol = 1e-10
     nat, py, ref = _run_all(sc, method, rtol)
@@ -82,6 +83,7 @@ def test_kepler_apsides(method: MethodName, e: float) -> None:
 
 
 def test_kepler_apsis_timing_error_shrinks_with_tolerance() -> None:
+    """Apsis times improve with the tolerance."""
     sc = events.kepler_apsides(e=0.6, n_orbits=5)
     errs = []
     for rtol in (1e-6, 1e-9, 1e-12):
@@ -101,6 +103,7 @@ def test_detest_orbits_periapsis_count(name: str) -> None:
 
 @pytest.mark.slow
 def test_hundred_orbits_of_apsides() -> None:
+    """No apsis is missed over a hundred orbits."""
     sc = events.kepler_apsides(e=0.6, n_orbits=100)
     nat = solve_ivp(sc.native(), sc.t_span, sc.y0, method="DOP853", rtol=1e-11, atol=1e-14,
                     events=sc.native_events())
@@ -129,6 +132,7 @@ def test_pendulum_crossings_match_elliptic_period(method: MethodName, theta0: fl
 
 
 def test_pendulum_period_grows_toward_separatrix() -> None:
+    """The period grows with the amplitude."""
     periods = [events.pendulum_period(t0) for t0 in (0.1, 1.0, 2.5, 3.1)]
     assert periods[0] == pytest.approx(2 * np.pi, rel=1e-3)
     assert all(a < b for a, b in itertools.pairwise(periods))
@@ -139,6 +143,7 @@ def test_pendulum_period_grows_toward_separatrix() -> None:
 
 @pytest.mark.parametrize("method", METHODS)
 def test_bouncing_ball_impact_times_exact(method: MethodName) -> None:
+    """Impact times and speeds match the closed form."""
     exact = events.bouncing_ball_times(10.0, 0.8, 12)
     ours = events.bounce(solve_ivp, h0=10.0, e=0.8, n_bounces=12, method=method, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(ours.times, exact, rtol=1e-12)
@@ -149,6 +154,7 @@ def test_bouncing_ball_impact_times_exact(method: MethodName) -> None:
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("native_event", [True, False], ids=["native-event", "python-event"])
 def test_bouncing_ball_matches_scipy(method: MethodName, native_event: bool) -> None:
+    """The bouncing ball matches SciPy's."""
     def run(solve: Solve, native_rhs: bool, native_event: bool) -> Bounces:
         return events.bounce(solve, n_bounces=15, method=method, rtol=1e-8, atol=1e-10,
                              native_rhs=native_rhs, native_event=native_event)

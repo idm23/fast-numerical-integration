@@ -19,6 +19,7 @@ from fast_numerical_integration.types import FloatArray, Options, Rhs
 
 
 def damped(t: float, y: FloatArray) -> FloatArray:
+    """Right-hand side of a damped oscillator."""
     return np.array([y[1], -4.0 * y[0] - 0.3 * y[1]])
 
 
@@ -26,6 +27,7 @@ A = np.array([[0.0, 1.0], [-4.0, -0.3]])
 
 
 def test_linear_system_gives_the_matrix_exponential() -> None:
+    """A linear system's tangent is the matrix exponential."""
     r = expect_success(integrate_tangent(damped, (0.0, 3.0), [1.0, 0.0], lambda t, y: A, rtol=1e-10,
                           atol=1e-12, tangent_rtol=1e-8, tangent_atol=1e-10))
     assert np.abs(r.X - expm(3.0 * A)).max() < 1e-7
@@ -34,6 +36,7 @@ def test_linear_system_gives_the_matrix_exponential() -> None:
 
 
 def test_the_state_is_integrated_exactly_as_without_the_tangent() -> None:
+    """The tangent leaves the state's steps unchanged."""
     for method in ("RK45", "DOP853"):
         plain = integrate(damped, (0.0, 3.0), [1.0, 0.0], method=method, rtol=1e-9, atol=1e-11)
         with_x = integrate_tangent(damped, (0.0, 3.0), [1.0, 0.0], lambda t, y: A,
@@ -44,10 +47,12 @@ def test_the_state_is_integrated_exactly_as_without_the_tangent() -> None:
 
 
 def vdp(t: float, y: FloatArray, mu: float = 2.0) -> FloatArray:
+    """Right-hand side of the Van der Pol oscillator."""
     return np.array([y[1], mu * (1.0 - y[0] ** 2) * y[1] - y[0]])
 
 
 def vdp_jac(t: float, y: FloatArray, mu: float = 2.0) -> FloatArray:
+    """Jacobian of :func:`vdp`."""
     return np.array([[0.0, 1.0], [-2.0 * mu * y[0] * y[1] - 1.0, mu * (1.0 - y[0] ** 2)]])
 
 
@@ -65,6 +70,7 @@ def flow_jacobian_fd(fun: Rhs, t1: float, y0: npt.ArrayLike, h: float = 1e-6) ->
 
 
 def test_nonlinear_flow_matches_finite_differences() -> None:
+    """A nonlinear tangent matches differences of the flow."""
     y0 = [2.0, 0.0]
     fd = flow_jacobian_fd(vdp, 4.0, y0)
     r = expect_success(integrate_tangent(vdp, (0.0, 4.0), y0, vdp_jac, rtol=1e-10, atol=1e-12,
@@ -73,6 +79,7 @@ def test_nonlinear_flow_matches_finite_differences() -> None:
 
 
 def test_a_tangent_of_several_columns_and_a_starting_value() -> None:
+    """The tangent starts from ``x0``, of any width."""
     x0 = np.array([[1.0], [0.5]])
     r = expect_success(integrate_tangent(damped, (0.0, 2.0), [1.0, 0.0], lambda t, y: A, x0=x0,
                           rtol=1e-10, atol=1e-12))
@@ -81,6 +88,7 @@ def test_a_tangent_of_several_columns_and_a_starting_value() -> None:
 
 
 def test_the_tolerance_controls_the_pieces() -> None:
+    """A tighter tangent tolerance splits steps into more pieces."""
     kw: Options = {"rtol": 1e-10, "atol": 1e-12}
     loose = expect_success(integrate_tangent(damped, (0.0, 3.0), [1.0, 0.0], lambda t, y: A,
                               tangent_rtol=1e-4, tangent_atol=0.0, **kw))
@@ -95,6 +103,7 @@ def test_the_tolerance_controls_the_pieces() -> None:
 
 
 def test_a_sparsity_pattern_gives_the_same_tangent() -> None:
+    """A sparsity pattern leaves the tangent unchanged."""
     dense = expect_success(integrate_tangent(vdp, (0.0, 2.0), [2.0, 0.0], vdp_jac, rtol=1e-9, atol=1e-11))
     pattern = np.array([[False, True], [True, True]])
     sparse = expect_success(integrate_tangent(vdp, (0.0, 2.0), [2.0, 0.0], vdp_jac, rtol=1e-9, atol=1e-11,
@@ -110,10 +119,12 @@ G, E = 9.81, 0.8
 
 
 def ball(t: float, y: FloatArray) -> FloatArray:
+    """Right-hand side of a ball in free fall."""
     return np.array([y[1], -G])
 
 
 def ball_jac(t: float, y: FloatArray) -> FloatArray:
+    """Jacobian of :func:`ball`."""
     return np.array([[0.0, 1.0], [0.0, 0.0]])
 
 
@@ -125,11 +136,13 @@ ground = Event(_height, terminal=True, direction=-1)
 
 
 def bounce(event: int, t: float, y: FloatArray) -> FloatArray:
+    """Reset map of an impact."""
     return np.array([y[0], -E * y[1]])
 
 
 def saltation(event: int, t: float, y_before: FloatArray, y_after: FloatArray,
               tangent: FloatArray) -> FloatArray:
+    """Map the tangent across an impact with the saltation matrix."""
     reset_jacobian = np.diag([1.0, -E])
     f_minus, f_plus = ball(t, y_before), ball(t, y_after)
     grad = np.array([1.0, 0.0])
@@ -138,6 +151,7 @@ def saltation(event: int, t: float, y_before: FloatArray, y_after: FloatArray,
 
 
 def test_resets_carry_the_tangent_through_the_saltation_matrix() -> None:
+    """The tangent across impacts matches differences."""
     y0 = np.array([1.0, 0.5])
     t1 = 1.6
     kw: Options = {"rtol": 1e-12, "atol": 1e-12}
@@ -162,6 +176,7 @@ def test_resets_carry_the_tangent_through_the_saltation_matrix() -> None:
 
 
 def test_a_terminal_event_without_a_reset_ends_the_tangent_at_the_event() -> None:
+    """The tangent is the one at the event."""
     r = expect_success(integrate_tangent(ball, (0.0, 5.0), [1.0, 0.0], ball_jac, events=[ground],
                           rtol=1e-12, atol=1e-12))
     assert scipy_status(r) == 1
@@ -170,6 +185,7 @@ def test_a_terminal_event_without_a_reset_ends_the_tangent_at_the_event() -> Non
 
 
 def test_bad_arguments() -> None:
+    """Invalid arguments raise."""
     with pytest.raises(ValueError):
         integrate_tangent(damped, (0.0, 1.0), [1.0, 0.0], lambda t, y: A, x0=np.eye(3))
     with pytest.raises(ValueError):
@@ -179,6 +195,7 @@ def test_bad_arguments() -> None:
 
 
 def test_native_callbacks_run_without_the_gil() -> None:
+    """Native callbacks release the GIL."""
     from fast_numerical_integration.problems import native
 
     system = native.LinearSystem(A)
@@ -191,6 +208,7 @@ def test_native_callbacks_run_without_the_gil() -> None:
 
 
 def test_sixth_order_is_more_accurate_per_piece() -> None:
+    """The sixth-order scheme beats the fourth-order one per piece."""
     exact = expm(3.0 * A)
     kw: Options = {"rtol": 1e-10, "atol": 1e-12}
     four = expect_success(integrate_tangent(damped, (0.0, 3.0), [1.0, 0.0], lambda t, y: A,

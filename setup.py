@@ -32,6 +32,7 @@ class BuildExt(build_ext):
     """Pick optimisation / floating-point flags for the compiler in use."""
 
     def build_extensions(self) -> None:
+        """Set the compiler flags for the compiler in use, then build."""
         flags = MSVC_FLAGS if self.compiler.compiler_type == "msvc" else UNIX_FLAGS
         for ext in self.extensions:
             ext.extra_compile_args = list(flags)
@@ -78,7 +79,7 @@ setup(
     # .pxd files ship in the wheel so downstream packages can cimport the C API; the
     # stubs (.pyi) and py.typed give type checkers the compiled modules' types.
     package_data={
-        "fast_numerical_integration": ["*.pxd", "*.pyx", "*.pyi", "py.typed"],
+        "fast_numerical_integration": ["*.pxd", "*.pyx", "engine/*.pxi", "*.pyi", "py.typed"],
         "fast_numerical_integration.problems": ["*.pyx", "*.pyi"],
     },
     exclude_package_data={"": ["*.c"]},

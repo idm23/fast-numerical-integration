@@ -17,15 +17,15 @@ import pytest
 
 from fast_numerical_integration.integrators import MethodName, solve_ivp
 from fast_numerical_integration.nbody import NBodyGravity
-from fast_numerical_integration.problems import catalog
+from fast_numerical_integration.problems import catalog, orbits
 from fast_numerical_integration.types import FloatArray, MethodOptions
 
 N = 5
 
 
 def _barycentric_state(y_helio: FloatArray) -> FloatArray:
-    masses = catalog.C5_MASSES
-    total_mass = catalog.C5_M0 + masses.sum()
+    masses = orbits.C5_MASSES
+    total_mass = orbits.C5_M0 + masses.sum()
     q = y_helio[: 3 * N].reshape(N, 3)
     v = y_helio[3 * N:].reshape(N, 3)
     q_sun = -(masses[:, None] * q).sum(axis=0) / total_mass
@@ -42,12 +42,13 @@ def _heliocentric_positions_from_barycentric(y_bary: FloatArray) -> FloatArray:
 
 @pytest.mark.parametrize("t_end", [200.0, pytest.param(2000.0, marks=pytest.mark.slow)])
 def test_heliocentric_and_barycentric_formulations_agree(t_end: float) -> None:
+    """The two formulations give the same orbits."""
     p = catalog.get("outer_solar_system")
     tq = np.linspace(0.0, t_end, 21)
     kw: MethodOptions = {"method": "DOP853", "rtol": 1e-12, "atol": 1e-14}
     helio = solve_ivp(p.native(), (0.0, t_end), p.y0, t_eval=tq, **kw)
-    bary_sys = NBodyGravity(np.concatenate([[catalog.C5_M0], catalog.C5_MASSES]),
-                            g=catalog.C5_K2, n_dims=3)
+    bary_sys = NBodyGravity(np.concatenate([[orbits.C5_M0], orbits.C5_MASSES]),
+                            g=orbits.C5_K2, n_dims=3)
     bary = solve_ivp(bary_sys, (0.0, t_end), _barycentric_state(p.y0), t_eval=tq, **kw)
     q_from_bary = _heliocentric_positions_from_barycentric(bary.y)
     # Positions are O(10-50 AU); agreement to 1e-6 AU after 2e5 days.
@@ -56,6 +57,7 @@ def test_heliocentric_and_barycentric_formulations_agree(t_end: float) -> None:
 
 @pytest.mark.parametrize("method,rtol", [("DOP853", 1e-10), ("RK45", 1e-8)])
 def test_invariants_conserved(method: MethodName, rtol: float) -> None:
+    """Energy and angular momentum are conserved."""
     p = catalog.get("outer_solar_system")
     t_end = 400.0
     sol = solve_ivp(p.native(), (0.0, t_end), p.y0, method=method, rtol=rtol, atol=rtol * 1e-3,

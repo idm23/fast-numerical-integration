@@ -19,6 +19,7 @@ from fast_numerical_integration.three_body import figure_eight_system
 
 
 def test_run_benchmarks_covers_all_methods() -> None:
+    """Every engine and method pair gets a result."""
     results = run_benchmarks(n_repeats=1, rtol=1e-8, atol=1e-10)
     assert [r.timing.label for r in results] == [
         f"{e} {m}" for m in DEFAULT_METHODS for e in DEFAULT_ENGINES
@@ -32,6 +33,7 @@ def test_run_benchmarks_covers_all_methods() -> None:
 
 
 def test_high_accuracy_solver_returns_to_start() -> None:
+    """At a tight tolerance the figure-eight orbit closes."""
     system = figure_eight_system()
     solver = make_scipy_solver("DOP853", rtol=1e-10, atol=1e-12)
     result = benchmark_solver(system, solver, "scipy DOP853", n_repeats=2)
@@ -42,6 +44,7 @@ def test_high_accuracy_solver_returns_to_start() -> None:
 
 
 def test_cython_engine_matches_scipy_nfev() -> None:
+    """Every engine makes the same number of evaluations."""
     results = run_benchmarks(n_repeats=1, rtol=1e-8, atol=1e-10)
     by_label = {r.timing.label: r for r in results}
     for m in DEFAULT_METHODS:
@@ -50,6 +53,7 @@ def test_cython_engine_matches_scipy_nfev() -> None:
 
 
 def test_format_table_lists_every_solver() -> None:
+    """Each solver has a row in the table."""
     results = run_benchmarks(n_repeats=1, rtol=1e-8, atol=1e-10)
     table = format_table(results)
     for r in results:
