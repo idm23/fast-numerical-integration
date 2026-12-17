@@ -69,8 +69,18 @@ jobs:
       # global and nonlocal are forbidden in every repo (ruff has no rule for nonlocal).
       - name: No global or nonlocal
         run: |
-          if git grep -nE '(^|")[[:space:]]*(global|nonlocal)[[:space:]]+[A-Za-z_]' -- '*.py' '*.pyx' '*.pxd' '*.pyi' '*.ipynb'; then
+          if git grep -nE '(^|")[[:space:]]*(global|nonlocal)[[:space:]]+[A-Za-z_]' -- '*.py' '*.pyx' '*.pxd' '*.pxi' '*.pyi' '*.ipynb'; then
             echo "global and nonlocal are not allowed: return the value, or keep the state in an object"
+            exit 1
+          fi
+
+      # A longer file is split by topic into a package. Generated code, prose, data and lock files are exempt.
+      - name: No file over 600 lines
+        run: |
+          long=$(git ls-files -z -- '*.py' '*.pyi' '*.pyx' '*.pxd' '*.pxi' '*.js' '*.ts' '*.css' '*.html' '*.sh' | xargs -0 -r awk 'FNR == 601 { print FILENAME }')
+          if [ -n "$long" ]; then
+            echo "over 600 lines, split by topic:"
+            echo "$long"
             exit 1
           fi
 
